@@ -165,6 +165,13 @@ def get_doubts(mid: str):
     return review.doubts(_md(mid))
 
 
+@app.post("/m/{mid}/review/add")
+async def add_point(mid: str, request: Request):
+    """Aquí empieza un punto: parte el punto detectado que lo contiene o añade uno que no se detectó."""
+    t = round(float((await request.json())["t"]), 2)
+    return {"key": review.start_here(_md(mid), t)}
+
+
 @app.put("/m/{mid}/review/{key}")
 async def put_review(mid: str, key: str, request: Request):
     md = _md(mid)
@@ -176,6 +183,8 @@ async def put_review(mid: str, key: str, request: Request):
         pts = {review.key(p): p for p in review.detected(md)}
         if key in pts:
             ans["orig_end"] = pts[key]["end"]
+        if key.startswith(review.ADDED) and key in data:     # el tramo propuesto al añadirlo no se pierde
+            ans = {**{k: data[key][k] for k in ("added", "t0", "t1")}, **ans}
         data[key] = ans
     review.save(md, data)
     return {"ok": True}

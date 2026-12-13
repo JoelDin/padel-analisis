@@ -81,6 +81,9 @@ def observations(md: MatchDir, segs: list[tuple[float, float]]) -> list[dict]:
     return out
 
 
+SURE_SIDE = 0.4          # |P(saca el de cerca) − 0,5| para fiarse del lado del primer saque
+
+
 def _end_score(known: list[tuple[int, int]] | None):
     """Penaliza cada set terminado que no coincida con el resultado conocido (el vídeo puede no tener
     todos los sets, así que los que no se ven no cuentan)."""
@@ -115,7 +118,13 @@ def score_match(md: MatchDir, beam: int = 128) -> dict:
     firsts = [match.first_server_team] if match.first_server_team else ["A", "B"]
     best = None
     for first in firsts:
-        for a_near in (True, False):           # en qué lado empieza la pareja A: lo decide lo que mejor encaje
+        # en qué lado empieza la pareja A: si se sabe quién saca primero y el primer saque se ve claro, sale
+        # de ahí (si no, lo que mejor encaje con todo; sin respuestas aún, el resultado de los sets tira
+        # demasiado y acaba poniendo a cada pareja en el lado que no es)
+        sides = (True, False)
+        if match.first_server_team and obs_v and abs(obs_v[0]["p_near"] - 0.5) > SURE_SIDE:
+            sides = ((obs_v[0]["p_near"] > 0.5) == (first == "A"),)
+        for a_near in sides:
             start = initial(match.rules, first)
             try:
                 lp, path = decode_match(obs, start, end, beam=beam, a_near=a_near)
@@ -144,7 +153,7 @@ def score_match(md: MatchDir, beam: int = 128) -> dict:
 
     ident = identity.analyse(md, rows)
     return {"points": rows, "first_server": first, "a_near": a_near, "identity": ident,
-            "missing": sum(1 for r in rows if not (r["answer"] or {}).get("winner") and r["status"] != "falso"),
+            "missing": sum(1 for r in rows if not (r["answer"] or {}).get("winner")),
             "final": str(path[-1].after) if path else str(initial(match.rules, first))}
 
 

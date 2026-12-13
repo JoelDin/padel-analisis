@@ -220,6 +220,7 @@
       <button class="b" id="d-ok">Es un punto <kbd>S</kbd></button>
       <button class="b" id="d-no">No es un punto <kbd>X</kbd></button>
       <button class="b" id="d-split">Partir aquí (dos puntos) <kbd>D</kbd></button>
+      <button class="b" id="d-add" title="En el saque de un punto: si estaba junto con otro, los separa; si no se había detectado, lo añade">Aquí empieza otro punto <kbd>N</kbd></button>
     </div>
     <div class="row">
       <button class="b" id="d-start">Empieza aquí <kbd>I</kbd></button>
@@ -253,9 +254,10 @@
       <button class="b" data-how="smash">Smash <kbd>S</kbd></button>
       <button class="b" data-how="doble_falta">Doble falta <kbd>D</kbd></button>
       <button class="b" id="g-clear">Borrar mi respuesta</button>
+      <button class="b" id="g-new" title="En el saque: si aquí había dos puntos juntos los separa; si faltaba uno, lo añade">Aquí empieza otro punto <kbd>N</kbd></button>
     </div>
     <p class="muted"><kbd>Intro</kbd> aceptar la propuesta · <kbd>R</kbd> ver otra vez el final · <kbd>T</kbd> ver el punto entero · <kbd>espacio</kbd> pausa / sigue ·
-      <kbd>←</kbd><kbd>→</kbd> ±1 s (<kbd>Mayús</kbd>: fotograma a fotograma) · <kbd>↑</kbd><kbd>↓</kbd> punto anterior / siguiente.
+      <kbd>←</kbd><kbd>→</kbd> ±1 s (<kbd>Mayús</kbd>: fotograma a fotograma) · <kbd>↑</kbd><kbd>↓</kbd> punto anterior / siguiente · <kbd>N</kbd> en el saque: aquí empieza otro punto (parte dos puntos juntos o añade uno que falta).
       Al pulsar quién ganó se pasa al siguiente punto. Si dices quién lo terminó sin decir cómo: si es de la pareja que gana cuenta como winner y si no, como error.</p>
     <p id="gprog"></p>
   </div>
@@ -648,8 +650,9 @@ $('msave').onclick = async () => {
 // ── puntos dudosos ──
 let doubts = [], di = 0;
 const vid = $('vid'); vid.src = `/m/${MID}/video`;
-async function loadDoubts() {
+async function loadDoubts(sel) {
   doubts = await api('/doubts');
+  if (sel) di = Math.max(0, doubts.findIndex(d => d.key === sel));
   if (di >= doubts.length) di = 0;
   listDoubts(); showDoubt(); loadDTL();
 }
@@ -738,8 +741,28 @@ async function answer(fn, advance) {
 const t2 = () => Math.round(vid.currentTime * 100) / 100;
 $('d-ok').onclick = () => answer(a => ({ ...a, verdict: 'ok' }), true);
 $('d-no').onclick = () => answer(a => ({ ...a, verdict: 'no' }), true);
-$('d-split').onclick = () => answer(a => ({ ...a, verdict: 'ok', splits: [...(a.splits || []), t2()] }), false);
-$('d-start').onclick = () => answer(a => ({ ...a, verdict: 'ok', start: t2() }), false);
+// el orden de las teclas no importa: partir después de un «acaba aquí» convierte ese final en el de un punto de
+// en medio, y «empieza aquí» después de un corte mueve ese corte (lo de antes queda como tiempo muerto)
+$('d-split').onclick = () => answer(a => {
+  const t = t2();
+  if (a.end !== undefined && t >= a.end) {
+    const { end, ...rest } = a;
+    return { ...rest, verdict: 'ok', ends: [...(a.ends || []), end], splits: [...(a.splits || []), t] };
+  }
+  return { ...a, verdict: 'ok', splits: [...(a.splits || []), t] };
+}, false);
+$('d-start').onclick = () => answer(a => {
+  const t = t2(), s0 = a.start ?? doubts[di].start, sp = [...(a.splits || [])].sort((x, y) => x - y);
+  if (a.end !== undefined && t >= a.end) {             // un punto nuevo después del final marcado
+    const { end, ...rest } = a;
+    return { ...rest, verdict: 'ok', ends: [...(a.ends || []), end], splits: [...sp, t] };
+  }
+  const prev = sp.filter(x => x > s0 && x <= t).pop();
+  if (prev === undefined) return { ...a, verdict: 'ok', start: t };
+  const before = Math.max(s0, ...sp.filter(x => x < prev)), ends = [...(a.ends || [])];
+  if (!ends.some(x => x > before && x < prev)) ends.push(prev);   // el punto anterior acababa en el corte
+  return { ...a, verdict: 'ok', splits: sp.map(x => x === prev ? t : x), ends };
+}, false);
 // «acaba aquí» termina el punto que se está viendo: si hay cortes después, es un punto de en medio (lo que
 // queda hasta el siguiente corte es tiempo muerto); si no, es el final del último
 $('d-end').onclick = () => answer(a => {
@@ -748,8 +771,14 @@ $('d-end').onclick = () => answer(a => {
   const prev = Math.max(a.start ?? doubts[di].start, ...sp.filter(x => x <= t));
   return { ...a, verdict: 'ok', ends: [...(a.ends || []).filter(x => x <= prev || x >= next), t] };
 }, false);
+$('d-add').onclick = async () => {
+  const r = await api('/review/add', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ t: t2() }) });
+  toast(r.key.startsWith('+') ? 'Punto añadido: pon dónde acaba con F' : 'Punto partido en dos'); await loadDoubts(r.key); refresh();
+};
 $('d-replay').onclick = () => doubts[di] && play(doubts[di]);
-$('d-clear').onclick = async () => { const d = doubts[di]; if (!d) return; await put(`/review/${d.key}`, null); d.answer = null; listDoubts(); showAnswer(); drawDTL(); refresh(); };
+$('d-clear').onclick = async () => { const d = doubts[di]; if (!d) return; await put(`/review/${d.key}`, null); d.answer = null;
+  if (d.added) return loadDoubts();      // un punto añadido a mano se quita entero
+  listDoubts(); showAnswer(); drawDTL(); refresh(); };
 // en captura: así el reproductor no hace además lo suyo con el espacio y las flechas (se pausaría dos veces)
 addEventListener('keydown', e => {
   if (!$('dudosos').classList.contains('on') || e.target.tagName === 'INPUT') return;
@@ -765,7 +794,7 @@ addEventListener('keydown', e => {
 addEventListener('keydown', e => {
   if (!$('dudosos').classList.contains('on') || e.target.tagName === 'INPUT') return;
   const k = e.key.toLowerCase();
-  const m = { s: 'd-ok', x: 'd-no', d: 'd-split', i: 'd-start', f: 'd-end', r: 'd-replay' }[k];
+  const m = { s: 'd-ok', x: 'd-no', d: 'd-split', i: 'd-start', f: 'd-end', r: 'd-replay', n: 'd-add' }[k];
   if (m) { e.preventDefault(); $(m).click(); }
   if (e.key === 'ArrowDown' && di < doubts.length - 1) { di++; listDoubts(); showDoubt(); e.preventDefault(); }
   if (e.key === 'ArrowUp' && di > 0) { di--; listDoubts(); showDoubt(); e.preventDefault(); }
@@ -775,13 +804,13 @@ addEventListener('keydown', e => {
 let G = null, gi = null, gStop = null;
 const gv = $('gv'); gv.src = `/m/${MID}/video`;
 const team = t => G ? G.teams[t].join('-') : t;
-const STATUS = { sobra: 'no cuenta: el juego ya había acabado', falso: 'no parece un punto', cierre: 'antes se dio el juego por acabado' };
+const STATUS = { sobra: 'no cuenta: el juego ya había acabado', falso: 'quizá no es un punto (si lo es, di quién ganó)', cierre: 'antes se dio el juego por acabado' };
 const SURE = 0.9;
 const conf = p => p.confidence == null ? ' (por el marcador)' : ` (${Math.round(p.confidence * 100)} %)`;
 const HOW = { winner: 'winner', error: 'error', smash: 'smash', no_forzado: 'error', forzado: 'error', doble_falta: 'doble falta' };
 async function loadWinners() {
   try { G = await api('/winners'); } catch (e) { $('ginfo').textContent = 'Aún no se puede: ' + e.message; return; }
-  if (gi === null || gi >= G.points.length) { gi = G.points.findIndex(p => !p.answer?.winner && p.status !== 'falso'); if (gi < 0) gi = 0; gShow(true); }
+  if (gi === null || gi >= G.points.length) { gi = G.points.findIndex(p => !p.answer?.winner); if (gi < 0) gi = 0; gShow(true); }
   else gShow(false);
 }
 function gPlayEnd() { const p = G?.points[gi]; if (!p) return; gv.currentTime = Math.max(p.start, p.end - 4); gStop = p.end + 1.2; gv.play(); }
@@ -830,7 +859,7 @@ async function gSet(fields, advance) {
   await put(`/winner/${p.key}`, { ...base, ...fields, end: p.end });
   p.answer = { ...(p.answer?.src ? base : p.answer || {}), ...fields };
   if (advance) {                 // al siguiente sin responder (o al siguiente, si ya están todos)
-    const nxt = G.points.findIndex((q, i) => i > gi && !q.answer?.winner && q.status !== 'falso');
+    const nxt = G.points.findIndex((q, i) => i > gi && !q.answer?.winner);
     gi = nxt >= 0 ? nxt : Math.min(gi + 1, G.points.length - 1);
   }
   gShow(advance);
@@ -846,6 +875,12 @@ $('g-bulk').onclick = async () => {
 };
 $('g-B').onclick = () => gSet({ winner: 'B' }, true);
 document.querySelectorAll('[data-how]').forEach(b => b.onclick = () => gSet({ end_type: b.dataset.how }, false));
+$('g-new').onclick = async () => {
+  gv.pause(); const t = gv.currentTime;
+  const r = await api('/review/add', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ t }) });
+  toast(r.key.startsWith('+') ? 'Punto añadido (10 s): ajusta el final en Puntos dudosos si hace falta' : 'Punto partido en dos');
+  await loadWinners(); gi = Math.max(0, G.points.findIndex(p => p.start >= t - 0.05)); gShow(true);
+};
 $('g-clear').onclick = async () => { const p = G.points[gi]; if (!p) return; await put(`/winner/${p.key}`, null); p.answer = null; gShow(false); loadWinners(); };
 addEventListener('keydown', e => {
   if (!$('ganador').classList.contains('on') || e.target.tagName === 'INPUT' || !G) return;
@@ -863,6 +898,7 @@ addEventListener('keydown', e => {
   else if ({ w: 1, e: 1, s: 1, d: 1 }[k]) { e.preventDefault(); gSet({ end_type: { w: 'winner', e: 'error', s: 'smash', d: 'doble_falta' }[k] }, false); }
   else if (k === 'r') { e.preventDefault(); gPlayEnd(); }
   else if (k === 't') { e.preventDefault(); gPlayAll(); }
+  else if (k === 'n') { e.preventDefault(); $('g-new').click(); }
   else if (e.key === 'ArrowDown' && gi < G.points.length - 1) { e.preventDefault(); gi++; gShow(true); }
   else if (e.key === 'ArrowUp' && gi > 0) { e.preventDefault(); gi--; gShow(true); }
 }, true);
