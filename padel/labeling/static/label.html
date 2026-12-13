@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Etiquetado de puntos</title>
+<style>
+  :root { --bg:#14171c; --panel:#1d2128; --fg:#e6e8eb; --mute:#8b929c; --a:#4ea1ff; --b:#ff8a4e; --sel:#ffd84e; --line:#2c323c; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 system-ui,sans-serif; }
+  #wrap { display:grid; grid-template-columns:1fr 360px; gap:10px; padding:10px; height:100vh; }
+  #left { display:flex; flex-direction:column; gap:8px; min-width:0; }
+  #stage { position:relative; background:#000; flex:1; min-height:0; display:flex; justify-content:center; }
+  video, #overlay { max-width:100%; max-height:100%; }
+  #overlay { position:absolute; pointer-events:none; }
+  #overlay.cal { pointer-events:auto; cursor:crosshair; }
+  #bar { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  #score { font:600 20px ui-monospace,monospace; color:var(--sel); }
+  canvas.tl { width:100%; height:70px; background:var(--panel); border-radius:6px; cursor:pointer; display:block; }
+  canvas#ov { height:22px; }
+  #side { background:var(--panel); border-radius:8px; padding:10px; overflow:auto; display:flex; flex-direction:column; gap:10px; }
+  table { border-collapse:collapse; width:100%; font-size:12px; }
+  td, th { padding:3px 4px; border-bottom:1px solid var(--line); text-align:left; white-space:nowrap; }
+  tr.sel td { background:#3a3420; }
+  tr { cursor:pointer; }
+  .A { color:var(--a); font-weight:600; } .B { color:var(--b); font-weight:600; }
+  kbd { background:#2c323c; border-radius:3px; padding:0 4px; font-size:11px; }
+  .help { color:var(--mute); font-size:12px; columns:2; }
+  .help div { break-inside:avoid; }
+  button, select { background:#2c323c; color:var(--fg); border:1px solid #3b424d; border-radius:5px; padding:4px 8px; }
+  #calpanel { display:none; flex-direction:column; gap:6px; }
+  #calpanel.on { display:flex; }
+  .pt { display:flex; justify-content:space-between; padding:2px 6px; border-radius:4px; cursor:pointer; }
+  .pt.cur { background:#3a3420; } .pt.done { color:#7fd47f; }
+  #msg { color:var(--sel); min-height:1.2em; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="left">
+    <div id="stage"><video id="v" preload="auto"></video><canvas id="overlay"></canvas></div>
+    <div id="bar">
+      <span id="time">0:00</span><span id="score"></span><span id="rate">1x</span>
+      <span id="msg"></span>
+    </div>
+    <canvas id="tl" class="tl"></canvas>
+    <canvas id="ov" class="tl"></canvas>
+  </div>
+  <div id="side">
+    <div style="display:flex;gap:6px;align-items:center">
+      <strong id="title" style="flex:1"></strong>
+      <button id="calbtn">Calibrar pista</button>
+    </div>
+    <div id="calpanel">
+      <div style="color:var(--mute);font-size:12px">Pausa en un frame con la pista despejada. Elige un punto de la lista y haz clic sobre él en el vídeo (mínimo 4, cuantos más mejor). Los que no se vean, sáltalos.</div>
+      <div id="ptlist"></div>
+      <div style="display:flex;gap:6px"><button id="calsave">Guardar calibración</button><button id="calclear">Borrar punto</button></div>
+      <div id="calres" style="font-size:12px;color:var(--mute)"></div>
+    </div>
+    <div class="help">
+      <div><kbd>Espacio</kbd> play/pausa</div>
+      <div><kbd>←</kbd><kbd>→</kbd> ±2 s (<kbd>⇧</kbd> ±0,5 s)</div>
+      <div><kbd>,</kbd><kbd>.</kbd> ±1 frame</div>
+      <div><kbd>+</kbd><kbd>-</kbd> velocidad</div>
+      <div><kbd>I</kbd> inicio de punto (saque)</div>
+      <div><kbd>O</kbd> fin de punto (bola muerta)</div>
+      <div><kbd>A</kbd>/<kbd>B</kbd> gana pareja A/B</div>
+      <div><kbd>1</kbd>-<kbd>4</kbd> quién saca</div>
+      <div><kbd>W</kbd> winner · <kbd>U</kbd> error no forzado · <kbd>F</kbd> forzado</div>
+      <div><kbd>⇧</kbd>+<kbd>1</kbd>-<kbd>4</kbd> quién lo terminó</div>
+      <div><kbd>P</kbd> primer saque fallado (entró el 2º)</div>
+      <div><kbd>D</kbd> doble falta</div>
+      <div><kbd>G</kbd> disteis el juego por acabado (mala cuenta)</div>
+      <div><kbd>N</kbd> saltar a los siguientes golpes</div>
+      <div><kbd>Supr</kbd> borrar punto</div>
+      <div><kbd>Z</kbd>/<kbd>X</kbd> zoom línea de tiempo</div>
+    </div>
+    <div id="players" style="font-size:12px"></div>
+    <table><thead><tr><th>#</th><th>inicio</th><th>dur</th><th>gana</th><th>saca</th><th>final</th><th>marcador tras el punto</th></tr></thead><tbody id="rows"></tbody></table>
+  </div>
+</div>
+<script>
+const mid = location.pathname.split('/')[2];
+const v = document.getElementById('v'), ov = document.getElementById('overlay');
+const tl = document.getElementById('tl'), ovc = document.getElementById('ov');
+let info, hits = [], rallies = [], scores = {}, status = {}, sel = -1, open = null, zoom = 120, players = [];
+const FPS = 30000 / 1001;
+const END_TYPES = { w: 'winner', u: 'no_forzado', f: 'forzado' };
+const fmt = s => { s = Math.max(0, s); const m = Math.floor(s / 60); return `${m}:${(s % 60).toFixed(1).padStart(4, '0')}`; };
+const msg = t => { document.getElementById('msg').textContent = t; clearTimeout(msg.h); msg.h = setTimeout(() => document.getElementById('msg').textContent = '', 2500); };
+
+async function load() {
+  info = await (await fetch(`/m/${mid}/info`)).json();
+  hits = info.hits;
+  const t = info.match.teams;
+  players = [...t.A, ...t.B];
+  document.getElementById('title').textContent = `${t.A.join('-')} vs ${t.B.join('-')}`;
+  document.getElementById('players').innerHTML =
+    players.map((p, i) => `<span class="${i < 2 ? 'A' : 'B'}">${i + 1}:${p}</span>`).join(' · ') +
+    `<br><span class="A">A = ${t.A.join('-')}</span> · <span class="B">B = ${t.B.join('-')}</span>`;
+  rallies = (await (await fetch(`/m/${mid}/labels`)).json()).rallies;
+  v.src = `/m/${mid}/video`;
+  await refreshScore();
+  buildCal();
+  render();
+}
+
+let saveTimer;
+function save() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    rallies.sort((a, b) => a.start - b.start);
+    const r = await fetch(`/m/${mid}/labels`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ rallies }) });
+    const s = await r.json(); scores = s.scores || {}; status = s.status || {};
+    if (s.error) msg('Marcador: ' + s.error);
+    renderTable();
+  }, 300);
+}
+async function refreshScore() { const s = await (await fetch(`/m/${mid}/score`)).json(); scores = s.scores || {}; status = s.status || {}; }
+// "[7-6] 2-1 30-15" → sets, juegos y puntos con el nombre de cada pareja
+function prettyScore(str) {
+  const m = str.match(/^(?:\[(.*)\] )?(\d+)-(\d+) (.*)$/);
+  if (!m) return str;
+  const [, sets, ga, gb, pts] = m, t = info.match.teams;
+  return `<span class="A">${t.A.join('-')}</span> vs <span class="B">${t.B.join('-')}</span> · ` +
+    (sets ? `sets ${sets} · ` : '') + `juegos ${ga}-${gb} · puntos ${pts}`;
+}
+const STATUS = {
+  sobra: ['sobra', 'el juego ya estaba ganado pero siguió sacando el mismo: no cuenta'],
+  cierre: ['↻', 'cambió el sacador con el juego a medias: el juego anterior se dio por terminado'],
+  sacador_raro: ['⚠ sacador', 'el sacador no encaja con la rotación: revisa quién saca'],
+};
+const scoreOf = r => {
+  const k = r.start.toFixed(2), st = STATUS[status[k]];
+  const tag = st ? ` <span style="color:var(--sel)" title="${st[1]}">${st[0]}</span>` : '';
+  return (scores[k] ?? (r.start < (info.match.start_time || 0) ? 'no cuenta' : '')) + tag;
+};
+
+function current() {
+  // punto seleccionado, o el que contiene el cursor, o el último
+  if (sel >= 0 && rallies[sel]) return rallies[sel];
+  return null;
+}
+function selectAt(t) {
+  const i = rallies.findIndex(r => t >= r.start - 0.5 && t <= (r.end ?? r.start + 30) + 0.5);
+  if (i >= 0) sel = i;
+}
+
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') return;
+  const k = e.key.toLowerCase(), t = v.currentTime;
+  const digit = e.code.startsWith('Digit') ? +e.code.slice(5) : 0;
+  if (k === ' ') { v.paused ? v.play() : v.pause(); }
+  else if (k === 'arrowleft') v.currentTime = t - (e.shiftKey ? 0.5 : 2);
+  else if (k === 'arrowright') v.currentTime = t + (e.shiftKey ? 0.5 : 2);
+  else if (k === ',') { v.pause(); v.currentTime = t - 1 / FPS; }
+  else if (k === '.') { v.pause(); v.currentTime = t + 1 / FPS; }
+  else if (k === '+') { v.playbackRate = Math.min(4, v.playbackRate * 1.25); }
+  else if (k === '-') { v.playbackRate = Math.max(0.25, v.playbackRate / 1.25); }
+  else if (k === 'z') zoom = Math.max(10, zoom / 1.5);
+  else if (k === 'x') zoom = Math.min(info.meta.duration || 3600, zoom * 1.5);
+  else if (k === 'i') {
+    const r = { start: +t.toFixed(2), end: null, winner: null, server: null, end_type: null, by: null };
+    rallies.push(r); rallies.sort((a, b) => a.start - b.start); sel = rallies.indexOf(r); open = r; save(); msg('Inicio de punto');
+  }
+  else if (k === 'o') {
+    const r = open || current();
+    if (!r) return msg('Primero marca el inicio (I)');
+    if (t <= r.start) return msg('El fin tiene que ser después del inicio');
+    r.end = +t.toFixed(2); open = null; sel = rallies.indexOf(r); save(); msg('Fin de punto');
+  }
+  else if (k === 'p') { const r = current(); if (!r) msg('Selecciona un punto (clic en la tabla o pulsa I)'); else { r.first_serve_fault = !r.first_serve_fault; save(); msg(r.first_serve_fault ? 'Primer saque fallado' : 'Primer saque bueno'); } }
+  else if (k === 'g') {
+    // contasteis mal y disteis el juego por terminado: el juego para quien iba ganando
+    const r = current(); if (!r) return msg('Selecciona un punto');
+    r.game_ended = !r.game_ended; save(); msg(r.game_ended ? 'Juego dado por terminado aquí' : 'Quitado el fin de juego');
+  }
+  else if (k === 'd') {
+    // doble falta: el punto es para la pareja que resta y el error es del sacador
+    const r = current(); if (!r) return;
+    if (!r.server) return msg('Marca primero quién saca (1-4)');
+    r.end_type = 'doble_falta'; r.by = r.server; r.first_serve_fault = true;
+    r.winner = info.match.teams.A.includes(r.server) ? 'B' : 'A';
+    save(); msg('Doble falta');
+  }
+  else if (k === 'a' || k === 'b') { const r = current(); if (r) { r.winner = k.toUpperCase(); save(); } }
+  else if (END_TYPES[k]) { const r = current(); if (r) { r.end_type = END_TYPES[k]; save(); } }
+  else if (digit >= 1 && digit <= 4) {
+    const r = current(); if (!r) return;
+    if (e.shiftKey) r.by = players[digit - 1]; else r.server = players[digit - 1];
+    save();
+  }
+  else if (k === 'delete' || k === 'backspace') {
+    if (sel >= 0) { if (rallies[sel] === open) open = null; rallies.splice(sel, 1); sel = -1; save(); }
+  }
+  else if (k === 'n') jumpNext();
+  else return;
+  e.preventDefault(); render();
+});
+
+function jumpNext() {
+  // siguiente grupo de ≥3 golpes de audio en 6 s, tras el último fin etiquetado o el cursor
+  const after = Math.max(v.currentTime, ...rallies.filter(r => r.end).map(r => r.end).filter(e => e <= v.currentTime + 1)) + 1;
+  for (let i = 0; i < hits.length; i++) {
+    if (hits[i][0] < after) continue;
+    let n = 0; for (let j = i; j < hits.length && hits[j][0] < hits[i][0] + 6; j++) n++;
+    if (n >= 3) { v.currentTime = Math.max(0, hits[i][0] - 3); return; }
+  }
+  msg('No hay más golpes');
+}
+
+function drawTimeline() {
+  const W = tl.width = tl.clientWidth * devicePixelRatio, H = tl.height = tl.clientHeight * devicePixelRatio;
+  const c = tl.getContext('2d'), t = v.currentTime, t0 = t - zoom / 2, X = s => (s - t0) / zoom * W;
+  c.clearRect(0, 0, W, H);
+  rallies.forEach((r, i) => {
+    const x0 = X(r.start), x1 = X(r.end ?? t);
+    c.fillStyle = r.winner === 'A' ? '#4ea1ff55' : r.winner === 'B' ? '#ff8a4e55' : '#ffffff22';
+    c.fillRect(x0, 0, Math.max(2, x1 - x0), H);
+    if (i === sel) { c.strokeStyle = '#ffd84e'; c.lineWidth = 2; c.strokeRect(x0, 1, x1 - x0, H - 2); }
+  });
+  c.fillStyle = '#cfd6df';
+  for (const [ht, z] of hits) {
+    if (ht < t0 || ht > t0 + zoom) continue;
+    const h = Math.min(1, z / 40) * (H - 8);
+    c.fillRect(X(ht) - 1, H - h, 2 * devicePixelRatio, h);
+  }
+  c.fillStyle = '#8b929c'; c.font = `${11 * devicePixelRatio}px system-ui`;
+  const step = zoom > 300 ? 60 : zoom > 60 ? 10 : 2;
+  for (let s = Math.ceil(t0 / step) * step; s < t0 + zoom; s += step) c.fillText(fmt(s), X(s) + 2, 12 * devicePixelRatio);
+  c.fillStyle = '#ffd84e'; c.fillRect(W / 2 - 1, 0, 2, H);
+}
+function drawOverview() {
+  const W = ovc.width = ovc.clientWidth * devicePixelRatio, H = ovc.height = ovc.clientHeight * devicePixelRatio;
+  const c = ovc.getContext('2d'), D = info.meta.duration || v.duration || 1;
+  c.clearRect(0, 0, W, H);
+  for (const r of rallies) {
+    c.fillStyle = r.winner === 'A' ? '#4ea1ff' : r.winner === 'B' ? '#ff8a4e' : '#aaa';
+    c.fillRect(r.start / D * W, 0, Math.max(1, ((r.end ?? r.start + 5) - r.start) / D * W), H);
+  }
+  c.fillStyle = '#ffd84e'; c.fillRect(v.currentTime / D * W - 1, 0, 2, H);
+}
+tl.addEventListener('click', e => { const f = e.offsetX / tl.clientWidth; v.currentTime = v.currentTime - zoom / 2 + f * zoom; selectAt(v.currentTime); render(); });
+ovc.addEventListener('click', e => { v.currentTime = e.offsetX / ovc.clientWidth * (info.meta.duration || v.duration); render(); });
+
+function renderTable() {
+  const pill = w => w ? `<span class="${w}">${w}</span>` : '';
+  document.getElementById('rows').innerHTML = rallies.map((r, i) =>
+    `<tr data-i="${i}" class="${i === sel ? 'sel' : ''}"><td>${i + 1}</td><td>${fmt(r.start)}</td><td>${r.end ? (r.end - r.start).toFixed(1) : '…'}</td>` +
+    `<td>${pill(r.winner)}</td><td>${r.server ?? ''}${r.first_serve_fault ? ' <span title="primer saque fallado">2º</span>' : ''}</td><td>${r.end_type ? r.end_type + (r.by ? ' · ' + r.by : '') : ''}</td><td>${scoreOf(r)}${r.game_ended ? ' <span title="dado por terminado">(G)</span>' : ''}</td></tr>`).join('');
+}
+document.getElementById('rows').addEventListener('click', e => {
+  const tr = e.target.closest('tr'); if (!tr) return;
+  sel = +tr.dataset.i; v.currentTime = rallies[sel].start; render();
+});
+
+function render() {
+  document.getElementById('time').textContent = fmt(v.currentTime);
+  document.getElementById('rate').textContent = v.playbackRate.toFixed(2) + 'x';
+  // marcador del último punto que ya ha terminado en el instante actual
+  const done = [...rallies].reverse().find(r => r.end && r.end <= v.currentTime && scores[r.start.toFixed(2)]);
+  document.getElementById('score').innerHTML = prettyScore(done ? scores[done.start.toFixed(2)] : '0-0 0-0');
+  drawTimeline(); drawOverview(); renderTable(); drawCal();
+}
+v.addEventListener('timeupdate', () => { document.getElementById('time').textContent = fmt(v.currentTime); drawTimeline(); drawOverview(); });
+(function loop() { if (!v.paused) { drawTimeline(); } requestAnimationFrame(loop); })();
+
+// ── calibración ──────────────────────────────────────────────
+let cal = {}, calCur = null, calOn = false, Hinv = null;
+function buildCal() {
+  cal = info.court?.points ?? {};
+  if (info.court) Hinv = invert3(info.court.H_img_to_court);
+  const names = Object.keys(info.court_points);
+  calCur = names.find(n => !cal[n]) ?? names[0];
+  document.getElementById('ptlist').innerHTML = names.map(n =>
+    `<div class="pt" data-n="${n}"><span>${n.replaceAll('_', ' ')}</span><span>${info.court_points[n].join(', ')} m</span></div>`).join('');
+  document.querySelectorAll('.pt').forEach(d => d.onclick = () => { calCur = d.dataset.n; drawCal(); });
+}
+document.getElementById('calbtn').onclick = () => {
+  calOn = !calOn; v.pause();
+  document.getElementById('calpanel').classList.toggle('on', calOn);
+  ov.classList.toggle('cal', calOn); drawCal();
+};
+ov.addEventListener('click', e => {
+  if (!calOn || !calCur) return;
+  const sx = v.videoWidth / ov.clientWidth;
+  cal[calCur] = [+(e.offsetX * sx).toFixed(1), +(e.offsetY * sx).toFixed(1)];
+  const names = Object.keys(info.court_points);
+  calCur = names.find(n => !cal[n]) ?? calCur;
+  drawCal();
+});
+document.getElementById('calclear').onclick = () => { delete cal[calCur]; drawCal(); };
+document.getElementById('calsave').onclick = async () => {
+  const r = await fetch(`/m/${mid}/court`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ points: cal }) });
+  if (!r.ok) return msg((await r.json()).detail);
+  info.court = await r.json(); Hinv = invert3(info.court.H_img_to_court);
+  const errs = Object.entries(info.court.reproj_error_m).map(([k, e]) => `${k}: ${(e * 100).toFixed(0)} cm`).join('<br>');
+  document.getElementById('calres').innerHTML = 'Error de reproyección:<br>' + errs;
+  drawCal(); msg('Calibración guardada');
+};
+function invert3(m) {
+  const [[a, b, c], [d, e, f], [g, h, i]] = m;
+  const A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g, det = a * A + b * B + c * C;
+  return [[A, -(b * i - c * h), b * f - c * e], [B, a * i - c * g, -(a * f - c * d)], [C, -(a * h - b * g), a * e - b * d]].map(r => r.map(x => x / det));
+}
+function toImg(x, y) { const H = Hinv; const w = H[2][0] * x + H[2][1] * y + H[2][2]; return [(H[0][0] * x + H[0][1] * y + H[0][2]) / w, (H[1][0] * x + H[1][1] * y + H[1][2]) / w]; }
+function drawCal() {
+  ov.width = v.clientWidth; ov.height = v.clientHeight;
+  ov.style.left = v.offsetLeft + 'px'; ov.style.top = v.offsetTop + 'px';
+  const c = ov.getContext('2d'); c.clearRect(0, 0, ov.width, ov.height);
+  document.querySelectorAll('.pt').forEach(d => { d.classList.toggle('cur', d.dataset.n === calCur); d.classList.toggle('done', !!cal[d.dataset.n]); });
+  if (!calOn || !v.videoWidth) return;
+  const s = ov.clientWidth / v.videoWidth;
+  if (Hinv) {  // líneas de la pista proyectadas con la homografía guardada
+    c.strokeStyle = '#00ff88'; c.lineWidth = 1.5;
+    const seg = (p, q) => { c.beginPath(); for (let k = 0; k <= 20; k++) { const [x, y] = toImg(p[0] + (q[0] - p[0]) * k / 20, p[1] + (q[1] - p[1]) * k / 20); k ? c.lineTo(x * s, y * s) : c.moveTo(x * s, y * s); } c.stroke(); };
+    [[[0, 0], [10, 0]], [[0, 20], [10, 20]], [[0, 0], [0, 20]], [[10, 0], [10, 20]], [[0, 10], [10, 10]],
+     [[0, 3.05], [10, 3.05]], [[0, 16.95], [10, 16.95]], [[5, 3.05], [5, 16.95]]].forEach(([p, q]) => seg(p, q));
+  }
+  for (const [n, [x, y]] of Object.entries(cal)) {
+    c.fillStyle = n === calCur ? '#ffd84e' : '#ff3b6b';
+    c.beginPath(); c.arc(x * s, y * s, 5, 0, 7); c.fill();
+    c.fillStyle = '#fff'; c.font = '11px system-ui'; c.fillText(n.replaceAll('_', ' '), x * s + 7, y * s - 7);
+  }
+}
+window.addEventListener('resize', render);
+v.addEventListener('loadedmetadata', render);
+load();
+</script>
+</body>
+</html>

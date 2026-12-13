@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Etiquetar bola</title>
+<style>
+  :root { --bg:#111; --fg:#eee; --muted:#999; --accent:#f5d90a; --ok:#3ecf6a; --no:#e5484d; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 system-ui, sans-serif; }
+  #bar { display:flex; gap:18px; align-items:center; padding:6px 12px; background:#1c1c1c; flex-wrap:wrap; }
+  #bar b { color:var(--accent); }
+  #wrap { position:relative; }
+  #cv { display:block; width:100%; cursor:crosshair; }
+  #loupe { position:fixed; width:260px; height:260px; border:2px solid var(--accent); pointer-events:none;
+           display:none; background:#000; image-rendering:pixelated; }
+  #strip { display:flex; gap:2px; padding:4px 12px; }
+  #strip span { flex:1; height:10px; background:#333; cursor:pointer; }
+  #strip span.ball { background:var(--ok); } #strip span.none { background:var(--no); }
+  #strip span.cur { outline:2px solid var(--accent); }
+  #help { color:var(--muted); padding:4px 12px 10px; }
+  kbd { background:#333; border-radius:3px; padding:0 4px; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <span>Clip <b id="ci">-</b> / <span id="cn">-</span> <span id="kind" style="color:var(--muted)"></span></span>
+  <span>Fotograma <b id="fi">-</b> / <span id="fn">-</span></span>
+  <span>Etiquetados: <b id="tot">0</b> fotogramas (<span id="tb">0</span> con bola)</span>
+  <span id="saved" style="color:var(--muted)"></span>
+</div>
+<div id="strip"></div>
+<div id="wrap"><canvas id="cv"></canvas></div>
+<canvas id="loupe" width="260" height="260"></canvas>
+<div id="help">
+  <kbd>clic</kbd> en la bola → siguiente fotograma ·
+  <kbd>N</kbd> / <kbd>espacio</kbd> no se ve → siguiente ·
+  <kbd>←</kbd> <kbd>→</kbd> moverse · <kbd>Supr</kbd> borrar ·
+  <kbd>[</kbd> <kbd>]</kbd> clip anterior / siguiente ·
+  <kbd>Intro</kbd> aceptar la propuesta del modelo (círculo rosa) ·
+  <kbd>P</kbd> reproducir el clip · la cruz amarilla es dónde debería estar según los clics anteriores
+</div>
+<script>
+const MID = location.pathname.split('/')[2];
+let PW = 1280, PH = 720;                         // coordenadas de las etiquetas (proxy: 720 de alto en 16:9, 960 en 4:3)
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+const loupe = document.getElementById('loupe'), lctx = loupe.getContext('2d');
+let clips = [], labels = {}, pred = {}, ci = 0, k = 0, img = new Image(), cache = {}, mouse = null, playing = null;
+
+const url = (c, j) => `/m/${MID}/ball/frame/${c}/${j}`;
+function getImg(c, j) {
+  const key = c + '/' + j;
+  if (!cache[key]) { const im = new Image(); im.src = url(c, j); cache[key] = im; }
+  return cache[key];
+}
+function clip() { return clips[ci]; }
+function lab() { return labels[clip().id] || (labels[clip().id] = {}); }
+
+function predicted() {
+  const L = lab(), a = L[k - 1], b = L[k - 2];
+  if (a && b) return [2 * a[0] - b[0], 2 * a[1] - b[1]];
+  if (a) return a;
+  return null;
+}
+
+// propuesta del modelo: entre sus candidatas, la que sigue la trayectoria de los clics anteriores;
+// las que no se mueven en todo el clip (bolas paradas) no cuentan
+function staticSpots(P) {
+  const all = Object.values(P).flat(), n = Object.keys(P).length, spots = [];
+  for (const [x, y] of all) {
+    const same = Object.values(P).filter(cs => cs.some(c => Math.hypot(c[0] - x, c[1] - y) < 5)).length;
+    if (same >= Math.max(8, n / 3) && !spots.some(s => Math.hypot(s[0] - x, s[1] - y) < 5)) spots.push([x, y]);
+  }
+  return spots;
+}
+function guess() {
+  const P = pred[clip().id]; if (!P) return null;
+  let cs = P[k] || [];
+  const st = P._static ?? (P._static = staticSpots(Object.fromEntries(Object.entries(P).filter(([j]) => j !== '_static'))));
+  cs = cs.filter(c => !st.some(s => Math.hypot(s[0] - c[0], s[1] - c[1]) < 5));
+  if (!cs.length) return null;
+  const L = lab(), a = L[k - 1], b = L[k - 2];
+  if (a) {                                                       // seguir la trayectoria de tus clics
+    const pr = b ? [2 * a[0] - b[0], 2 * a[1] - b[1]] : a;
+    const best = cs.map(c => [Math.hypot(c[0] - pr[0], c[1] - pr[1]), c]).sort((u, v) => u[0] - v[0])[0];
+    return best[0] < 70 ? best[1] : null;
+  }
+  return cs[0];
+}
+
+function draw() {
+  const c = clip(); if (!c) return;
+  img = getImg(c.id, k);
+  if (!img.complete) { img.onload = draw; return; }
+  cv.width = img.naturalWidth; cv.height = img.naturalHeight;
+  ctx.drawImage(img, 0, 0);
+  const s = img.naturalWidth / PW, L = lab();
+  // rastro de los fotogramas anteriores
+  for (let j = Math.max(0, k - 6); j < k; j++) {
+    const p = L[j]; if (!p) continue;
+    ctx.beginPath(); ctx.arc(p[0] * s, p[1] * s, 5, 0, 7);
+    ctx.strokeStyle = `rgba(62,207,106,${0.3 + 0.1 * (j - k + 6)})`; ctx.lineWidth = 2; ctx.stroke();
+  }
+  const pr = predicted();
+  if (pr && L[k] === undefined) {
+    ctx.strokeStyle = '#f5d90a'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(pr[0] * s - 10, pr[1] * s); ctx.lineTo(pr[0] * s + 10, pr[1] * s);
+    ctx.moveTo(pr[0] * s, pr[1] * s - 10); ctx.lineTo(pr[0] * s, pr[1] * s + 10); ctx.stroke();
+  }
+  const g = guess();
+  if (g && L[k] === undefined) {
+    ctx.beginPath(); ctx.arc(g[0] * s, g[1] * s, 11, 0, 7); ctx.strokeStyle = '#ff4fd8'; ctx.lineWidth = 2; ctx.setLineDash([4, 3]); ctx.stroke(); ctx.setLineDash([]);
+  }
+  const cur = L[k];
+  if (cur) { ctx.beginPath(); ctx.arc(cur[0] * s, cur[1] * s, 9, 0, 7); ctx.strokeStyle = '#3ecf6a'; ctx.lineWidth = 2.5; ctx.stroke(); }
+  if (cur === null) { ctx.fillStyle = 'rgba(229,72,77,.85)'; ctx.font = 'bold 40px system-ui'; ctx.fillText('NO SE VE', 30, 60); }
+  // precargar los siguientes
+  for (let j = k + 1; j < Math.min(c.n, k + 4); j++) getImg(c.id, j);
+  status(); drawLoupe();
+}
+
+function status() {
+  const c = clip(), L = lab();
+  document.getElementById('ci').textContent = ci + 1;
+  document.getElementById('cn').textContent = clips.length;
+  document.getElementById('kind').textContent = c.kind === 'final' ? '(final de punto)' : '(mitad de punto)';
+  document.getElementById('fi').textContent = k + 1;
+  document.getElementById('fn').textContent = c.n;
+  let tot = 0, tb = 0;
+  for (const v of Object.values(labels)) for (const p of Object.values(v)) { tot++; if (p) tb++; }
+  document.getElementById('tot').textContent = tot;
+  document.getElementById('tb').textContent = tb;
+  const st = document.getElementById('strip'); st.innerHTML = '';
+  for (let j = 0; j < c.n; j++) {
+    const e = document.createElement('span');
+    if (L[j]) e.className = 'ball'; else if (L[j] === null) e.className = 'none';
+    if (j === k) e.classList.add('cur');
+    e.onclick = () => { k = j; draw(); };
+    st.appendChild(e);
+  }
+}
+
+function drawLoupe() {
+  if (!mouse || !img.complete) { loupe.style.display = 'none'; return; }
+  const Z = 5, W = 260, src = W / Z;
+  loupe.style.display = 'block';
+  loupe.style.left = (mouse.cx + 30 + W > innerWidth ? mouse.cx - W - 30 : mouse.cx + 30) + 'px';
+  loupe.style.top = Math.max(0, mouse.cy - W / 2) + 'px';
+  lctx.imageSmoothingEnabled = false;
+  lctx.drawImage(img, mouse.ix - src / 2, mouse.iy - src / 2, src, src, 0, 0, W, W);
+  lctx.strokeStyle = 'rgba(245,217,10,.8)'; lctx.lineWidth = 1;
+  lctx.beginPath(); lctx.moveTo(W / 2, 0); lctx.lineTo(W / 2, W / 2 - 8); lctx.moveTo(W / 2, W / 2 + 8); lctx.lineTo(W / 2, W);
+  lctx.moveTo(0, W / 2); lctx.lineTo(W / 2 - 8, W / 2); lctx.moveTo(W / 2 + 8, W / 2); lctx.lineTo(W, W / 2); lctx.stroke();
+}
+
+let saveTimer = null;
+function save() {
+  document.getElementById('saved').textContent = 'guardando…';
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    const r = await fetch(`/m/${MID}/ball/labels`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(labels) });
+    document.getElementById('saved').textContent = r.ok ? 'guardado' : 'ERROR al guardar';
+  }, 400);
+}
+
+function next() {
+  if (k < clip().n - 1) k++;
+  else if (ci < clips.length - 1) { ci++; k = firstUnlabeled(); }
+  draw();
+}
+function firstUnlabeled() {
+  const L = lab();
+  for (let j = 0; j < clip().n; j++) if (L[j] === undefined) return j;
+  return 0;
+}
+
+cv.addEventListener('mousemove', e => {
+  const r = cv.getBoundingClientRect(), sx = cv.width / r.width;
+  mouse = { cx: e.clientX, cy: e.clientY, ix: (e.clientX - r.left) * sx, iy: (e.clientY - r.top) * sx };
+  drawLoupe();
+});
+cv.addEventListener('mouseleave', () => { mouse = null; drawLoupe(); });
+cv.addEventListener('click', e => {
+  const r = cv.getBoundingClientRect();
+  const x = (e.clientX - r.left) / r.width * PW, y = (e.clientY - r.top) / r.height * PH;
+  lab()[k] = [Math.round(x * 10) / 10, Math.round(y * 10) / 10];
+  save(); next();
+});
+addEventListener('keydown', e => {
+  if (e.key === 'n' || e.key === 'N' || e.key === ' ') { e.preventDefault(); lab()[k] = null; save(); next(); }
+  else if (e.key === 'Enter') { const g = guess(); if (g) { e.preventDefault(); lab()[k] = [g[0], g[1]]; save(); next(); } }
+  else if (e.key === 'ArrowRight') { if (k < clip().n - 1) k++; draw(); }
+  else if (e.key === 'ArrowLeft') { if (k > 0) k--; draw(); }
+  else if (e.key === 'Delete' || e.key === 'Backspace') { delete lab()[k]; save(); draw(); }
+  else if (e.key === ']') { if (ci < clips.length - 1) { ci++; k = firstUnlabeled(); draw(); } }
+  else if (e.key === '[') { if (ci > 0) { ci--; k = firstUnlabeled(); draw(); } }
+  else if (e.key === 'p' || e.key === 'P') {
+    if (playing) { clearInterval(playing); playing = null; return; }
+    const start = k; let j = 0;
+    playing = setInterval(() => { k = j++; draw(); if (j >= clip().n) { clearInterval(playing); playing = null; k = start; draw(); } }, 100);
+  }
+});
+
+(async () => {
+  [PW, PH] = await (await fetch(`/m/${MID}/size`)).json();
+  clips = await (await fetch(`/m/${MID}/ball/clips`)).json();
+  labels = await (await fetch(`/m/${MID}/ball/labels`)).json();
+  pred = await (await fetch(`/m/${MID}/ball/pred`)).json();
+  // cada fotograma → lista de candidatas [[x, y, score], ...] (las propuestas antiguas eran una sola o null)
+  for (const P of Object.values(pred))
+    for (const k of Object.keys(P)) { const v = P[k]; P[k] = !v ? [] : Array.isArray(v[0]) ? v : [v]; }
+  if (!clips.length) { document.body.innerHTML = '<p style="padding:20px">No hay clips: ejecuta <code>padel ball-clips ' + MID + '</code></p>'; return; }
+  // seguir donde se dejó
+  ci = clips.findIndex(c => Object.keys(labels[c.id] || {}).length < c.n);
+  if (ci < 0) ci = 0;
+  k = firstUnlabeled();
+  draw();
+})();
+</script>
+</body>
+</html>
