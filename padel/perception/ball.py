@@ -17,7 +17,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from padel.config import MatchDir
+from padel.config import MatchDir, write_atomic
 from padel.video import proxy_size_of
 
 W, H = 1280, 720          # tamaño por defecto (16:9)
@@ -182,6 +182,8 @@ def train(video_ids: list[str], epochs: int = 40, val_frac: float = 0.2, seed: i
         va_sets.append(BallDataset(md, [s for s in S if s[0] in val], False))
     tr = torch.utils.data.ConcatDataset(tr_sets)
     va = torch.utils.data.ConcatDataset(va_sets)
+    if len(tr) < batch or not len(va):
+        raise ValueError(f"hay muy pocos fotogramas con la bola etiquetada ({len(tr) + len(va)}): etiqueta más clips antes de entrenar")
     log(f"entrenamiento {len(tr)} fotogramas, validación {len(va)}")
     dl = torch.utils.data.DataLoader(tr, batch_size=batch, shuffle=True, num_workers=3, drop_last=True,
                                      persistent_workers=True)
@@ -212,14 +214,22 @@ def train(video_ids: list[str], epochs: int = 40, val_frac: float = 0.2, seed: i
         if best is None or f1 > best[0]:
             best = (f1, m)
             out.parent.mkdir(exist_ok=True)
-            torch.save(model.state_dict(), out)
+            tmp = out.with_suffix(".tmp")
+            torch.save(model.state_dict(), tmp)
+            tmp.replace(out)
     return best[1]
 
 
 def load_model(path: Path = MODEL_PATH, device=None) -> BallNet:
+    if not Path(path).exists():
+        raise FileNotFoundError(f"falta el detector de bola ({path}): etiqueta la bola en unos clips (pestaña Bola) y "
+                                "entrénalo con «padel ball-train». Todo lo demás funciona sin él")
     device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
     m = BallNet().to(device)
-    m.load_state_dict(torch.load(path, map_location=device))
+    try:
+        m.load_state_dict(torch.load(path, map_location=device, weights_only=True))
+    except Exception as e:
+        raise RuntimeError(f"el detector de bola {path} está dañado o es de otra versión: hay que volver a entrenarlo") from e
     return m.eval()
 
 
@@ -243,5 +253,5 @@ def predict_clips(md: MatchDir, thr: float = 0.25) -> dict:
                 prob = torch.sigmoid(model(x)).float()[0]
                 P[k] = [[round(cx, 1), round(cy, 1), round(sc, 2)] for cx, cy, sc in candidates(prob, thr, 4)]
             out[c["id"]] = P
-    (md / "ball" / "pred.json").write_text(json.dumps(out))
+    write_atomic(md / "ball" / "pred.json", json.dumps(out))
     return out

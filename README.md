@@ -1,9 +1,14 @@
 # 🎾 Padel Recortes
 
 > 🚧 **En desarrollo.** Ya se puede usar para recortar partidos y sacar el marcador y las estadísticas, pero
-> todavía necesita ayuda a mano: decir quién gana cada punto y revisar los puntos dudosos. Está en pausa
-> hasta tener grabaciones en 2.7K a 50 fps, que deberían mejorar mucho la detección de la bola y de los
-> jugadores del fondo.
+> todavía necesita ayuda a mano: decir quién gana cada punto y revisar los puntos dudosos.
+
+**Dos formas de usarlo:**
+
+- 🖥️ **Programa para el ordenador** (Linux + NVIDIA): lo hace todo, desde el vídeo de la cámara hasta el resultado final.
+- 🌐 **Versión web**, en <https://joeldin.github.io/padel-analisis/>: para revisar un partido ya analizado desde
+  cualquier sitio (también el móvil), decir quién ganó cada punto y ver las estadísticas. Trae un partido de ejemplo.
+  No sube nada: todo se queda en el navegador.
 
 Herramienta que analiza el vídeo de un partido de pádel grabado con una cámara fija (elevada, detrás del
 fondo de la pista) y saca:
@@ -23,7 +28,7 @@ Está pensada para partidos amateur entre amigos. La idea es acabar haciendo lo 
 | Parte | Qué hace | Qué tal va |
 |---|---|---|
 | **Preparar el vídeo** | Audio, golpes por sonido y una versión reducida para analizar (NVDEC). Admite varios archivos seguidos como un solo partido | Vídeos 16:9 y 4:3, a 30 o 50 fps |
-| **Calibrar la pista** | Se alinea sola con un partido ya calibrado de la misma pista; si no, se marcan las esquinas a mano | Precisa en lo que se ha probado |
+| **Calibrar la pista** | Encuentra sola las líneas y comprueba que encajan con la imagen; si no está segura, no se lo inventa y pide marcar las esquinas | De 27 cámaras probadas, 13 solas y bien; el resto, a mano |
 | **Detectar jugadores** | Pose (YOLO11) y posición en metros, con recortes ampliados del fondo para los jugadores lejanos | Casi siempre ve a los 4 |
 | **Recortar los puntos** | Un clasificador (audio + jugadores) decide cuándo se juega; cada punto empieza en el saque; los primeros saques fallados se unen al punto | En el partido etiquetado: 101 de 101 puntos, 1 de más; inicio ±0,12 s |
 | **Puntos dudosos** | La web pregunta solo por los raros (muy cortos, muy largos, sin saque claro) | — |
@@ -31,7 +36,7 @@ Está pensada para partidos amateur entre amigos. La idea es acabar haciendo lo 
 | **«¿Quién ganó?»** | Pestaña para decir quién gana cada punto con el teclado (y, si quieres, quién lo terminó y cómo: winner, error, smash o doble falta) | Unos segundos por punto |
 | **Quién es quién** | Reconoce a cada jugador por la ropa y por la rotación del saque: quién saca cada punto y quién juega de derecha, sin rellenarlo | Las miniaturas se nombran una sola vez por partido |
 | **Resultado final** | Vídeo con el marcador encima, `estadisticas.txt` y un informe PDF con gráficos, en una carpeta junto al vídeo original | — |
-| **Web local** | Estado de cada paso, calibración, datos del partido, puntos dudosos, ¿Quién ganó?, etiquetado de puntos y de bola | — |
+| **Aplicación** | Biblioteca de partidos, asistente para añadir vídeos, análisis con progreso y cancelar, calibración, puntos dudosos, ¿Quién ganó?, estadísticas con gráficos | Ventana propia en el ordenador, y versión web para revisar |
 
 ### 🔨 A medias
 
@@ -51,7 +56,7 @@ Está pensada para partidos amateur entre amigos. La idea es acabar haciendo lo 
 - **Probar el recorte en más pistas**: de momento solo se ha entrenado con un partido etiquetado.
 - **Tipo de cada golpe**: volea, bandeja, víbora, remate, bajada de pared, globo; y derecha o revés por golpe.
 - **Errores forzados y no forzados** detectados solos.
-- **Web en un servidor** con perfiles e historial de cada jugador.
+- **Perfiles e historial** de cada jugador entre partidos.
 
 ---
 
@@ -114,26 +119,37 @@ uv sync
 ## Uso
 
 ```bash
-# Todo de una vez: prepara el vídeo, detecta jugadores y puntos y abre la web del partido
-uv run padel analizar "ruta/al/partido.MP4" --id 20261018_partido
-
-# Solo la web (todos los partidos) → http://localhost:8765
-uv run padel label --port 8765
-
-# Copia de seguridad de todo lo hecho a mano (etiquetas, calibraciones, respuestas)
-uv run padel copia
-
-# Tests
-uv run pytest
+uv run padel instalar     # una sola vez: la pone en el menú de aplicaciones
 ```
 
-En la web, la pestaña **Estado** dice qué falta en cada partido. El orden normal es:
-1. revisar la calibración;
-2. rellenar los datos del partido (jugadores y resultado) y nombrar a los jugadores en «¿Quién es quién?»;
-3. responder los puntos dudosos;
-4. decir quién ganó cada punto.
+Desde entonces se abre con un clic en **Padel Recortes**, sin terminal (o con `uv run padel app`). Todo se hace en su ventana:
 
-Con todos los puntos respondidos, se monta el vídeo con el marcador y las estadísticas.
+1. **Nuevo partido**: elige los vídeos (si la cámara lo cortó en varios, todos a la vez) y, si quieres, los nombres.
+2. El **análisis** empieza solo. Se puede cerrar la ventana: sigue por detrás y avisa al acabar.
+3. **Pista**: comprobar que las líneas caen en su sitio (si no la reconoce, pide que la marques).
+4. **Partido**: jugadores, reglas, resultado y quién es quién.
+5. **Puntos dudosos** y **¿Quién ganó?**, con el teclado.
+6. **Resultados**: montar el vídeo con el marcador y ver las estadísticas.
+
+La pantalla de cada partido dice siempre qué toca ahora.
+
+**Si mueves los vídeos** a otro disco, el partido avisa y los encuentra con un botón. **Si falta memoria**, el análisis no
+arranca o se para él solo: nunca deja colgado el ordenador.
+
+### Llevárselo a la web
+
+En Resultados → **Exportar partido** se guarda un `.padel` con los datos y, si se quiere, un vídeo ligero (unos 200 MB por
+hora). Se abre en la versión web, se responde ahí, se exporta otra vez y en el programa se trae con **Importar
+respuestas**. Lo que ya estuviera respondido no se pierde, y antes se hace una copia de seguridad.
+
+### Órdenes (avanzado)
+
+```bash
+uv run padel analizar "ruta/al/partido.MP4"   # analizar y abrir directamente ese partido
+uv run padel copia                             # copia de seguridad de todo lo hecho a mano
+uv run pytest                                  # tests
+python web/build.py _site                      # construir la versión web
+```
 
 ### Atajos de la pestaña «¿Quién ganó?»
 
@@ -153,8 +169,10 @@ Con todos los puntos respondidos, se monta el vídeo con el marcador y las estad
 
 ```
 padel/
-  cli.py                 comandos (analizar, label, cut, stats…)
-  pipeline.py            el proceso completo paso a paso
+  desktop.py             la ventana de escritorio
+  library.py, share.py   biblioteca de partidos; exportar e importar
+  pipeline.py            cola del análisis, paso a paso y con la memoria limitada
+  cli.py                 comandos
   ingest.py, video.py    preparación del vídeo
   court.py               calibración de la pista
   perception/            audio, jugadores, bola, quién es quién
@@ -162,8 +180,9 @@ padel/
   scoring/               reglas del pádel y marcador que se autocorrige
   stats.py, report_pdf.py  estadísticas e informe PDF
   render/                vídeo con el marcador
-  labeling/              web local
-tests/                   tests del marcador
+  labeling/              la interfaz (servidor local y páginas)
+web/                     la versión web: la misma interfaz con Python dentro del navegador (Pyodide)
+tests/                   tests
 data/                    vídeos procesados (no se sube al repo)
 ```
 

@@ -1,4 +1,4 @@
-"""CLI:  padel ingest | hits | label"""
+"""Órdenes de `padel`. Lo normal es `padel app` (todo desde su ventana); el resto es para uso avanzado."""
 
 import json
 from pathlib import Path
@@ -27,64 +27,68 @@ def ingest(video: Path, video_id: str = typer.Option(..., "--id", help="nombre d
                   teams={"A": team_a.split(","), "B": team_b.split(",")},
                   rules=Rules(golden_point=golden_point, side_change=side_change),
                   known_result=[tuple(map(int, s.split("-"))) for s in result.split(",")] if result else None)
-    run(md, match, force=force)
+    if not (md / "match.json").exists() or force:
+        md.save_match(match)
+    run(md, match, force=force, progress=typer.echo)
     detect_hits(md / "audio.wav").to_parquet(md / "audio_hits.parquet")
     typer.echo(f"listo: {md.root}")
+
+
+@app.command("app")
+def app_(port: int = 8765, ventana: bool = typer.Option(True, help="abrir en una ventana propia (--no-ventana: solo servir)")):
+    """Abre la aplicación: biblioteca de partidos, análisis, preguntas y resultados, todo sin comandos."""
+    from padel.desktop import launch
+
+    raise typer.Exit(launch(port, window=ventana))
+
+
+@app.command()
+def instalar():
+    """Pone «Padel Recortes» en el menú de aplicaciones para abrirla con un clic."""
+    from padel.desktop import install
+
+    typer.echo(f"lista en el menú de aplicaciones ({install()})")
+
+
+@app.command(hidden=True)
+def paso(video_id: str, step: str, redo: bool = False):
+    """Un paso del análisis (lo lanza la aplicación en un proceso aparte)."""
+    from padel import pipeline
+
+    raise typer.Exit(pipeline.run_step(MatchDir(video_id), step, redo))
 
 
 @app.command()
 def analizar(videos: list[Path], video_id: str = typer.Option(None, "--id", help="nombre de la carpeta en data/ "
                                                               "(por defecto, el nombre del primer vídeo)"),
              port: int = 8765, abrir: bool = typer.Option(True, help="abrir la web en el navegador")):
-    """Analiza un partido de principio a fin y abre su web: calibración de la pista, datos del partido
-    (resultado, lados, derecha/revés), seguimiento de bola y puntos dudosos. Lo ya hecho no se repite.
-    Si el partido está en varios archivos, pásalos todos en orden: se tratan como un único vídeo seguido."""
-    import threading
-    import webbrowser
+    """Analiza un partido de principio a fin y abre su web. Lo ya hecho no se repite.
+    Si el partido está en varios archivos, pásalos todos: se tratan como un único vídeo seguido."""
+    from padel import library, pipeline
+    from padel.desktop import launch, running
 
-    import uvicorn
-
-    from padel import pipeline
-    from padel.labeling.app import app as web
-
+    if running(port):
+        typer.echo("la aplicación ya está abierta: usa «Nuevo partido» en su ventana", err=True)
+        raise typer.Exit(1)
+    lost = [str(v) for v in videos if not v.is_file()]
+    if lost:
+        typer.echo("no encuentro: " + ", ".join(lost), err=True)
+        raise typer.Exit(1)
     videos = sorted(videos, key=lambda v: v.name)       # la cámara los numera en orden de grabación
     md = pipeline.new_match(videos, video_id or videos[0].stem)
-    copia(Path.home() / "padel_copias")      # copia de seguridad de lo hecho a mano antes de nada
+    library.backup()                        # copia de seguridad de lo hecho a mano antes de nada
     pipeline.start(md)
-    url = f"http://localhost:{port}/m/{md.id}"
-    typer.echo(f"web del partido: {url}  (Ctrl+C para cerrarla)")
-    if abrir:
-        threading.Timer(1.5, webbrowser.open, args=(url,)).start()
-    uvicorn.run(web, host="127.0.0.1", port=port, log_level="warning")
-
-
-BACKUP_FILES = ["match.json", "court.json", "labels.json", "review.json", "points.json", "videos.ffconcat",
-                "ball/labels.json", "ball/clips.json"]
+    raise typer.Exit(launch(port, path=f"/m/{md.id}", window=abrir))
 
 
 @app.command()
 def copia(destino: Path = typer.Option(Path.home() / "padel_copias", help="carpeta donde guardar las copias")):
-    """Copia de seguridad de todo lo que has hecho a mano (etiquetas de puntos y de bola, calibraciones,
-    datos de los partidos, respuestas a los puntos dudosos) en un .zip con la fecha. No copia vídeos."""
-    import datetime
-    import zipfile
+    """Copia de seguridad de todo lo que has hecho a mano (respuestas, quién ganó, etiquetas de puntos y de bola,
+    calibraciones, datos y nombres de los partidos) en un .zip con la fecha. No copia vídeos."""
+    from padel.library import backup
 
-    from padel.config import DATA_DIR
-
-    destino.mkdir(parents=True, exist_ok=True)
-    out = destino / f"padel_{datetime.datetime.now():%Y-%m-%d_%H%M}.zip"
-    n = 0
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        for md in MatchDir.all():
-            for f in BACKUP_FILES:
-                p = md / f
-                if p.exists():
-                    z.write(p, p.relative_to(DATA_DIR))
-                    n += 1
-    copias = sorted(destino.glob("padel_*.zip"))
-    for viejo in copias[:-20]:              # se guardan las 20 últimas
-        viejo.unlink()
-    typer.echo(f"{n} archivos de {len(MatchDir.all())} partidos → {out} ({out.stat().st_size / 1e6:.1f} MB)")
+    r = backup(destino)
+    typer.echo(f"{r['files']} archivos de {r['matches']} partidos → {r['file']}")
 
 
 @app.command()
@@ -163,37 +167,54 @@ def cut(video_id: str, out: Path = typer.Option(None, help="vídeo de salida (po
     from padel.render.cut import cut as run
     from padel.stats import build_points
 
+    from padel.stats import build_points
+
     md = MatchDir(video_id)
+    if auto:
+        make_video(md, out or md / "puntos.mp4", limit)
+        return
+    from padel.render.cut import cut as run
+
+    match = md.match
+    out = out or md / "puntos.mp4"
+    points = build_points(json.loads((md / "labels.json").read_text())["rallies"], match)
+    points = points[:limit] if limit else points
+    clips = run(points, match, out, json.loads((md / "meta.json").read_text())["duration"], progress=typer.echo)
+    _summary(clips, out, typer.echo)
+
+
+def make_video(md: MatchDir, out: Path, limit: int = 0, log=typer.echo) -> str:
+    """Vídeo con los puntos detectados y las respuestas del usuario: con marcador y estadísticas si se sabe quién
+    ganó todos; si no, sin marcador."""
+    from padel.render.cut import cut as run
+    from padel.review import apply
+    from padel.scoring import auto as scoring
+
     match = md.match
     duration = json.loads((md / "meta.json").read_text())["duration"]
-    out = out or md / "puntos.mp4"
-    if auto:
-        from padel.review import apply
-        from padel.scoring import auto as scoring
-
-        res = scoring.score_match(md) if (md / "players.parquet").exists() else None
-        if res and res["points"] and not res["missing"]:
-            # se sabe quién ganó cada punto: vídeo con el marcador y estadísticas junto al vídeo
-            points = scoring.stats_points(res, match)
-            points = points[:limit] if limit else points
-            clips = run(points, match, out, duration, progress=typer.echo)
-            write_stats(md, points, out.parent, scoring.filled_match(res, match))
-        else:
-            if res:
-                typer.echo(f"sin marcador: faltan {res['missing']} puntos por decir quién los ganó")
-            segs = apply(md)          # los detectados, con las respuestas a los puntos dudosos
-            segs = segs[:limit] if limit else segs
-            clips = run(None, match, out, duration, progress=typer.echo, segments=segs)
-    else:
-        points = build_points(json.loads((md / "labels.json").read_text())["rallies"], match)
+    res = scoring.score_match(md) if (md / "players.parquet").exists() else None
+    if res and res["points"] and not res["missing"]:
+        points = scoring.stats_points(res, match)
         points = points[:limit] if limit else points
-        clips = run(points, match, out, duration, progress=typer.echo)
-    total = sum(c.t1 - c.t0 for c in clips)
+        clips = run(points, match, out, duration, progress=log)
+        write_stats(md, points, out.parent, scoring.filled_match(res, match), log)
+        extra = ", con marcador y estadísticas"
+    else:
+        segs = apply(md)          # los detectados, con las respuestas a los puntos dudosos
+        segs = segs[:limit] if limit else segs
+        clips = run(None, match, out, duration, progress=log, segments=segs)
+        extra = f", sin marcador (faltan {res['missing']} puntos por decir quién los ganó)" if res else ", sin marcador"
+    return _summary(clips, out, log) + extra
+
+
+def _summary(clips, out: Path, log) -> str:
     write_index(clips, out.with_suffix(".txt"))
-    typer.echo(f"{len(clips)} puntos, {total / 60:.1f} min → {out}")
+    msg = f"{len(clips)} puntos, {sum(c.t1 - c.t0 for c in clips) / 60:.1f} min"
+    log(f"{msg} → {out}")
+    return msg
 
 
-def write_stats(md: MatchDir, points, folder: Path, match=None) -> None:
+def write_stats(md: MatchDir, points, folder: Path, match=None, log=typer.echo) -> None:
     """estadisticas.txt y estadisticas.pdf del partido en `folder` (`match`: con lo reconocido ya rellenado)."""
     from padel.report_pdf import build_pdf
     from padel.stats import compute, render_txt
@@ -204,7 +225,7 @@ def write_stats(md: MatchDir, points, folder: Path, match=None) -> None:
     (folder / "estadisticas.txt").write_text(render_txt(res, match, title))
     n_sets = len(points[-1].after.sets) + (0 if points[-1].after.finished else 1)
     build_pdf(res, match, folder / "estadisticas.pdf", md.id, "Partido" if n_sets > 1 else "Set 1")
-    typer.echo(f"estadísticas en {folder / 'estadisticas.pdf'}")
+    log(f"estadísticas en {folder / 'estadisticas.pdf'}")
 
 
 def write_index(clips, path: Path) -> None:
@@ -244,6 +265,8 @@ def ball_clips(video_id: str, n: int = 60):
     from padel.perception.ball_data import make_clips
 
     clips = make_clips(MatchDir(video_id), n)
+    if not clips:
+        raise typer.BadParameter("no hay puntos de los que sacar clips: detecta antes los puntos")
     typer.echo(f"{len(clips)} clips de {clips[0]['n']} fotogramas → data/{video_id}/ball/")
 
 

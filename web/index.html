@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Revisa tus partidos de pádel: quién ganó cada punto, marcador y estadísticas. Todo se queda en tu navegador.">
+<title>Padel Recortes</title>
+<link rel="icon" href="app/static/icon.svg" type="image/svg+xml">
+<style>
+  html, body { margin:0; height:100%; background:#0b1a2b; color:#e9f1fa; font:16px/1.5 system-ui, sans-serif; }
+  iframe { position:fixed; inset:0; width:100%; height:100%; border:0; }
+  #boot { position:fixed; inset:0; display:grid; place-content:center; justify-items:center; gap:14px; padding:24px; text-align:center; }
+  #boot img { width:72px; height:72px; }
+  #boot h1 { margin:0; font-size:24px; }
+  #boot p { margin:0; max-width:34em; color:#a9bdd3; }
+  #bar { width:min(320px, 80vw); height:6px; border-radius:3px; background:#1d3550; overflow:hidden; }
+  #bar i { display:block; height:100%; width:4%; background:#dcea3d; transition:width .4s; }
+  #boot.bad #bar { display:none; } #boot.bad #msg { color:#ffb4a8; }
+  button { font:inherit; padding:8px 18px; border-radius:8px; border:0; background:#dcea3d; color:#12202f; font-weight:600; cursor:pointer; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<div id="boot" role="status">
+  <img src="app/static/icon.svg" alt="">
+  <h1>Padel Recortes</h1>
+  <p id="msg">Preparando la aplicación…</p>
+  <div id="bar"><i></i></div>
+  <p id="hint">La primera vez descarga unos 30 MB; después arranca en unos segundos. Tus partidos no salen de este navegador.</p>
+  <button id="retry" hidden>Reintentar</button>
+</div>
+<noscript><p>Hace falta JavaScript.</p></noscript>
+<script type="module" src="shell.js"></script>
+</body>
+</html>

@@ -10,7 +10,13 @@ saque y el resultado, y la pestaña «¿Quién ganó?» la propone para que solo
 Con vídeos a 30 fps acierta ~2 de cada 3; con más partidos respondidos y vídeos a 50 fps debería mejorar.
 """
 
+import hashlib
+import json
+import logging
 import math
+import os
+import threading
+from collections import OrderedDict
 from pathlib import Path
 
 import cv2
@@ -18,10 +24,12 @@ import numpy as np
 import pandas as pd
 
 from padel.config import MatchDir
+from padel.perception.tables import read_hits, read_players, write_parquet
 
+log = logging.getLogger(__name__)
 AUDIO_LAG = 0.08         # el sonido llega ~2–3 fotogramas después de verse el golpe
 TN, TF = 0.2, 0.06       # bola «pegada» a un jugador cercano / lejano (distancia a su caja / alto de la caja)
-NET_Y_DEFAULT = 342.0
+TRACK_PRE, TRACK_POST = 0.7, 2.0     # s antes y después del punto en los que se sigue la bola
 MIN_TRAIN = 30           # puntos respondidos necesarios para proponer algo
 
 
@@ -31,20 +39,29 @@ def _points_dir(md: MatchDir) -> Path:
     return d
 
 
+def _covers(c, p: dict) -> bool:
+    """¿Se siguió la bola hasta el final de este punto? (si el usuario lo ha alargado, no)"""
+    return c is not None and len(c[0]) > 0 and c[0][-1] >= p["end"] + 0.3 and c[0][0] <= p["start"] + 0.5
+
+
 def track_points(md: MatchDir, points: list[dict], log=print) -> int:
-    """Candidatas de bola de cada punto (lo ya hecho no se repite). `points`: [{key, start, end}]."""
+    """Candidatas de bola de cada punto (lo ya hecho no se repite, salvo que el punto dure ahora más de lo que
+    se miró). `points`: [{key, start, end}]."""
     from padel.perception.ball import load_model
     from padel.perception.ball_track import detect_window
 
     d = _points_dir(md)
-    todo = [p for p in points if not (d / f"{p['key']}.npz").exists()]
+    last = json.loads((md / "meta.json").read_text())["duration"] - 0.5
+    todo = [p for p in points if not _covers(load_cands(md, p["key"]), {**p, "end": min(p["end"], last - 0.3)})]
+    log(f"bola: 0/{len(todo)} puntos")
     model = load_model() if todo else None
     for n, p in enumerate(todo):
-        t, cands = detect_window(md, p["start"] - 0.7, p["end"] + 2.0, model)
+        t, cands = detect_window(md, max(0.0, p["start"] - TRACK_PRE), p["end"] + TRACK_POST, model)
         rows = [(i, x, y, s) for i, c in enumerate(cands) for x, y, s in c]
-        np.savez_compressed(d / f"{p['key']}.npz", t=t, c=np.array(rows, np.float32).reshape(-1, 4))
-        if n % 10 == 0:
-            log(f"bola: {n}/{len(todo)} puntos")
+        tmp = d / f".{p['key']}.{os.getpid()}.tmp.npz"
+        np.savez_compressed(tmp, t=t, c=np.array(rows, np.float32).reshape(-1, 4))
+        tmp.replace(d / f"{p['key']}.npz")
+        log(f"bola: {n + 1}/{len(todo)} puntos")
     return len(todo)
 
 
@@ -52,26 +69,28 @@ def load_cands(md: MatchDir, key: str):
     f = md / "ball" / "points" / f"{key}.npz"
     if not f.exists():
         return None
-    z = np.load(f)
-    cands = [[] for _ in range(len(z["t"]))]
-    for i, x, y, s in z["c"]:
-        cands[int(i)].append((float(x), float(y), float(s)))
-    return z["t"], cands
+    try:
+        with np.load(f) as z:
+            t, c = z["t"], z["c"]
+        cands = [[] for _ in range(len(t))]
+        for i, x, y, s in c:
+            cands[int(i)].append((float(x), float(y), float(s)))
+        return t, cands
+    except Exception:                 # a medias o dañado: como si no se hubiera hecho
+        return None
 
 
 # ── pistas de un punto ──────────────────────────────────────────────
 class _Ctx:
     def __init__(self, md: MatchDir):
-        import json
-
-        self.players = pd.read_parquet(md / "players.parquet")
+        self.players = read_players(md / "players.parquet")
         self.players = self.players[(self.players.conf > 0.3) & self.players.cx.between(-1.5, 11.5)
                                     & self.players.cy.between(-4, 24)]
-        self.hits = pd.read_parquet(md / "audio_hits.parquet").t.to_numpy()
+        self.hits = read_hits(md / "audio_hits.parquet").t.to_numpy()
         court = json.loads((md / "court.json").read_text())
         self.Hm = np.array(court["H_img_to_court"])
         Hi = np.linalg.inv(self.Hm)
-        self.net_y = float(cv2.perspectiveTransform(np.float32([[[5, 10]]]), Hi)[0, 0, 1]) if Hi is not None else NET_Y_DEFAULT
+        self.net_y = float(cv2.perspectiveTransform(np.float32([[[5, 10]]]), Hi)[0, 0, 1])
 
     def to_court(self, xy: np.ndarray) -> np.ndarray:
         return cv2.perspectiveTransform(np.float32(xy)[None], self.Hm)[0]
@@ -185,25 +204,41 @@ def features(ctx: _Ctx, t: np.ndarray, cands: list, start: float, end: float, t_
     return f
 
 
+def _read(path: Path) -> pd.DataFrame:
+    """Tabla parquet, o vacía si no está o está dañada (se vuelve a calcular)."""
+    try:
+        return pd.read_parquet(path) if path.exists() else pd.DataFrame()
+    except Exception:
+        log.warning("%s está dañado: no se usa", path)
+        return pd.DataFrame()
+
+
 def feature_table(md: MatchDir, points: list[dict]) -> pd.DataFrame:
     """Pistas de los puntos con la bola ya seguida (`points` de score_match: key, start, end, t_serve,
-    serve_near). Se guardan en data/<id>/winner_feats.parquet y solo se calculan las que faltan."""
+    serve_near). Se guardan en data/<id>/winner_feats.parquet y solo se calculan las que faltan y las de los
+    puntos que han cambiado de final o de sacador."""
     p = md / "winner_feats.parquet"
-    old = pd.read_parquet(p) if p.exists() else pd.DataFrame()
-    have = set(old.index) if len(old) else set()
-    ctx, rows = None, {}
+    old = _read(p)
+    if len(old) and not {"dur", "serve_near"} <= set(old.columns):
+        old = pd.DataFrame()
+    dur, side = (dict(zip(old.index, old[c])) for c in ("dur", "serve_near")) if len(old) else ({}, {})
+    ctx, rows, done = None, {}, []
     for q in points:
-        if q["key"] in have:
+        k = q["key"]
+        if k in dur and abs(dur[k] - (q["end"] - q["t_serve"])) < 0.02 and (side[k] > 0) == bool(q["serve_near"]):
+            done.append(k)
             continue
-        c = load_cands(md, q["key"])
-        if c is None:
-            continue
+        c = load_cands(md, k)
+        if c is None or not len(c[0]) or c[0][-1] < q["end"] - 1.0:
+            continue                  # sin seguir, o seguida solo hasta mitad del punto de ahora
         ctx = ctx or _Ctx(md)
-        rows[q["key"]] = features(ctx, *c, q["start"], q["end"], q["t_serve"], q["serve_near"])
+        rows[k] = features(ctx, *c, q["start"], q["end"], q["t_serve"], q["serve_near"])
     if rows:
-        old = pd.concat([old, pd.DataFrame.from_dict(rows, orient="index")])
-        old.to_parquet(p)
-    return old
+        new = pd.DataFrame.from_dict(rows, orient="index")
+        old = pd.concat([old.drop(index=list(rows), errors="ignore"), new]) if len(old) else new
+        write_parquet(old, p)
+    keys = [q["key"] for q in points if q["key"] in rows] + done
+    return old.loc[[q["key"] for q in points if q["key"] in set(keys)]] if keys else pd.DataFrame()
 
 
 # ── modelo ──────────────────────────────────────────────────────────
@@ -212,34 +247,58 @@ def save_training(md: MatchDir, feats: pd.DataFrame, near_won: dict[str, bool]) 
     Cada fila se llama «<partido>/<punto>»."""
     keys = [k for k in near_won if k in feats.index]
     df = feats.loc[keys].copy()
-    df["near_won"] = [near_won[k] for k in keys]
-    df.index = [f"{md.id}/{k}" for k in keys]
-    df.to_parquet(md / "winner_train.parquet")
+    df["near_won"] = np.array([near_won[k] for k in keys], dtype=bool)
+    df.index = pd.Index([f"{md.id}/{k}" for k in keys], dtype=object)
+    p = md / "winner_train.parquet"
+    if not df.equals(_read(p)):       # si no cambia nada no se toca: entrenar otra vez cuesta un par de segundos
+        write_parquet(df, p)
 
 
 def _training_set() -> pd.DataFrame:
-    parts = [pd.read_parquet(m / "winner_train.parquet") for m in MatchDir.all() if (m / "winner_train.parquet").exists()]
+    parts = [d for d in (_read(m / "winner_train.parquet") for m in MatchDir.all()) if len(d) and "near_won" in d.columns]
     return pd.concat(parts) if parts else pd.DataFrame()
+
+
+_models: OrderedDict[str, tuple] = OrderedDict()      # huella de los datos → (modelo, {punto: P con validación cruzada})
+_models_lock = threading.Lock()
+MAX_MODELS = 3
+
+
+def _model(train: pd.DataFrame, cols: list[str]) -> tuple:
+    """El modelo entrenado con esos puntos (y lo que dice de ellos sin haberlos visto). Se guarda en memoria por
+    contenido: solo se vuelve a entrenar si cambian los datos."""
+    from sklearn.ensemble import RandomForestClassifier
+    from sklearn.model_selection import cross_val_predict
+
+    X, y = train[cols].fillna(0).to_numpy(np.float64), train.near_won.astype(int).to_numpy()
+    h = hashlib.blake2b(repr((cols, list(train.index))).encode())
+    h.update(X.tobytes())
+    h.update(y.tobytes())
+    key = h.hexdigest()
+    with _models_lock:
+        if key in _models:
+            _models.move_to_end(key)
+            return _models[key]
+        rf = RandomForestClassifier(300, min_samples_leaf=3, random_state=0)
+        folds = min(5, int(y.sum()), int(len(y) - y.sum()))
+        cv = cross_val_predict(rf, X, y, cv=folds, method="predict_proba")[:, 1]
+        _models[key] = rf.fit(X, y), dict(zip(train.index, map(float, cv)))
+        while len(_models) > MAX_MODELS:
+            _models.popitem(last=False)
+        return _models[key]
 
 
 def predict(md: MatchDir, feats: pd.DataFrame) -> dict[str, float]:
     """P(gana el lado cercano) de cada punto, con un modelo entrenado con todo lo respondido. Para los
     puntos ya respondidos se usa un modelo que no los ha visto (validación cruzada), así la confianza que
     se muestra es honesta. Vacío si aún hay pocos puntos respondidos."""
-    from sklearn.ensemble import RandomForestClassifier
-    from sklearn.model_selection import cross_val_predict
-
     train = _training_set()
-    if len(train) < MIN_TRAIN or train.near_won.nunique() < 2 or not len(feats):
+    if len(train) < MIN_TRAIN or not len(feats) or train.near_won.astype(int).value_counts().min() < 2 \
+            or train.near_won.nunique() < 2:
         return {}
     cols = [c for c in train.columns if c != "near_won" and c in feats.columns]
-    X, y = train[cols].fillna(0).to_numpy(), train.near_won.astype(int).to_numpy()
-    mdl = RandomForestClassifier(300, min_samples_leaf=3, random_state=0).fit(X, y)
-    p = dict(zip(feats.index, mdl.predict_proba(feats[cols].fillna(0).to_numpy())[:, 1]))
-    seen = [k for k in feats.index if f"{md.id}/{k}" in train.index]
-    if seen:
-        cv = cross_val_predict(RandomForestClassifier(300, min_samples_leaf=3, random_state=0), X, y,
-                               cv=min(5, int(y.sum()), int(len(y) - y.sum())), method="predict_proba")[:, 1]
-        cvp = dict(zip(train.index, cv))
-        p.update({k: cvp[f"{md.id}/{k}"] for k in seen})
-    return {k: float(v) for k, v in p.items()}
+    if not cols:
+        return {}
+    mdl, cv = _model(train, cols)
+    p = mdl.predict_proba(feats[cols].fillna(0).to_numpy(np.float64))[:, 1]
+    return {k: cv.get(f"{md.id}/{k}", float(v)) for k, v in zip(feats.index, p)}

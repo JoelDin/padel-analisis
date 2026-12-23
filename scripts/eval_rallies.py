@@ -7,8 +7,9 @@ uso: PADEL_MATCH=<id> uv run python scripts/eval_rallies.py
 import json, os, sys, numpy as np, pandas as pd
 from sklearn.ensemble import HistGradientBoostingClassifier
 from padel.events.features import grid, audio_features, player_frames, player_features, labels_on_grid
-from padel.events.rallies import segment, evaluate, SegParams
-D='data/'+os.environ['PADEL_MATCH']
+from padel.events.rallies import segment, evaluate
+from padel.config import MatchDir
+D=str(MatchDir(os.environ['PADEL_MATCH']).root)
 L=[(r['start'],r['end']) for r in json.load(open(D+'/labels.json'))['rallies'] if r['start']>=62]
 h=pd.read_parquet(D+'/audio_hits.parquet'); pl=pd.read_parquet(D+'/players.parquet')
 t=grid(2345.0); t=t[t>=60]

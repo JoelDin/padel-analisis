@@ -96,7 +96,7 @@ def segment(t: np.ndarray, prob: np.ndarray, hits: pd.DataFrame, p: SegParams = 
         elif not o and start is not None:
             segs.append([start, ti])
             start = None
-    if start is not None:
+    if start is not None:                       # se acaba el vídeo a mitad de punto
         segs.append([start, t[-1]])
     merged = []
     for s in segs:

@@ -1,52 +1,54 @@
 <!doctype html>
-<html lang="es">
+<html lang="es" data-theme="dark">
 <head>
 <meta charset="utf-8">
-<title>Etiquetar bola</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Etiquetar la bola</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<script src="/static/js/theme.js"></script>
+<link rel="stylesheet" href="/static/app.css">
 <style>
-  :root { --bg:#111; --fg:#eee; --muted:#999; --accent:#f5d90a; --ok:#3ecf6a; --no:#e5484d; }
-  * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 system-ui, sans-serif; }
-  #bar { display:flex; gap:18px; align-items:center; padding:6px 12px; background:#1c1c1c; flex-wrap:wrap; }
-  #bar b { color:var(--accent); }
-  #wrap { position:relative; }
-  #cv { display:block; width:100%; cursor:crosshair; }
-  #loupe { position:fixed; width:260px; height:260px; border:2px solid var(--accent); pointer-events:none;
-           display:none; background:#000; image-rendering:pixelated; }
-  #strip { display:flex; gap:2px; padding:4px 12px; }
-  #strip span { flex:1; height:10px; background:#333; cursor:pointer; }
-  #strip span.ball { background:var(--ok); } #strip span.none { background:var(--no); }
-  #strip span.cur { outline:2px solid var(--accent); }
-  #help { color:var(--muted); padding:4px 12px 10px; }
-  kbd { background:#333; border-radius:3px; padding:0 4px; }
+  #bar b { font-variant-numeric:tabular-nums; }
+  #wrap { flex:1; min-height:0; display:grid; grid-template:minmax(0,1fr) / minmax(0,1fr); place-items:center; background:#000; overflow:hidden; }
+  #cv { display:block; max-width:100%; max-height:100%; cursor:crosshair; touch-action:manipulation; }
+  #loupe { width:260px; height:260px; }
+  #strip { display:flex; gap:2px; padding:8px 14px; }
+  #strip button { flex:1; height:14px; min-width:0; padding:0; border:0; border-radius:2px; background:var(--surface3); cursor:pointer; }
+  #strip button.ball { background:var(--ok); } #strip button.none { background:var(--bad-solid); }
+  #strip button.cur { outline:2px solid var(--ball-line); outline-offset:1px; }
+  #help { color:var(--muted); padding:9px 14px; font-size:13px; line-height:1.9; }
 </style>
 </head>
 <body>
-<div id="bar">
-  <span>Clip <b id="ci">-</b> / <span id="cn">-</span> <span id="kind" style="color:var(--muted)"></span></span>
+<div class="tool"><header id="bar"><a class="btn sm" id="volver" href="#">← Volver al partido</a><h1>Etiquetar la bola</h1>
+  <span>Trozo <b id="ci">-</b> / <span id="cn">-</span> <span id="kind" class="muted"></span></span>
   <span>Fotograma <b id="fi">-</b> / <span id="fn">-</span></span>
   <span>Etiquetados: <b id="tot">0</b> fotogramas (<span id="tb">0</span> con bola)</span>
-  <span id="saved" style="color:var(--muted)"></span>
-</div>
+  <span id="saved" class="small muted" role="status" style="margin-left:auto"></span>
+</header>
 <div id="strip"></div>
 <div id="wrap"><canvas id="cv"></canvas></div>
-<canvas id="loupe" width="260" height="260"></canvas>
 <div id="help">
   <kbd>clic</kbd> en la bola → siguiente fotograma ·
   <kbd>N</kbd> / <kbd>espacio</kbd> no se ve → siguiente ·
   <kbd>←</kbd> <kbd>→</kbd> moverse · <kbd>Supr</kbd> borrar ·
-  <kbd>[</kbd> <kbd>]</kbd> clip anterior / siguiente ·
+  <kbd>[</kbd> <kbd>]</kbd> trozo anterior o siguiente ·
   <kbd>Intro</kbd> aceptar la propuesta del modelo (círculo rosa) ·
-  <kbd>P</kbd> reproducir el clip · la cruz amarilla es dónde debería estar según los clics anteriores
-</div>
+  <kbd>P</kbd> ver el trozo · la cruz amarilla es dónde debería estar según los clics anteriores
+</div></div>
+<canvas id="loupe" width="260" height="260"></canvas>
 <script>
-const MID = location.pathname.split('/')[2];
+const ROOT = (document.documentElement.dataset.root || '').replace(/\/+$/, '');      // prefijo de todas las direcciones
+const MID = location.pathname.slice(ROOT.length).split('/')[2];
+document.getElementById('volver').href = `${ROOT}/m/${MID}#avanzado`;
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+async function get(p) { const r = await fetch(`${ROOT}/m/${MID}${p}`); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `error ${r.status}`); return r.json(); }
 let PW = 1280, PH = 720;                         // coordenadas de las etiquetas (proxy: 720 de alto en 16:9, 960 en 4:3)
 const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
 const loupe = document.getElementById('loupe'), lctx = loupe.getContext('2d');
 let clips = [], labels = {}, pred = {}, ci = 0, k = 0, img = new Image(), cache = {}, mouse = null, playing = null;
 
-const url = (c, j) => `/m/${MID}/ball/frame/${c}/${j}`;
+const url = (c, j) => `${ROOT}/m/${MID}/ball/frame/${c}/${j}`;
 function getImg(c, j) {
   const key = c + '/' + j;
   if (!cache[key]) { const im = new Image(); im.src = url(c, j); cache[key] = im; }
@@ -102,7 +104,7 @@ function draw() {
   }
   const pr = predicted();
   if (pr && L[k] === undefined) {
-    ctx.strokeStyle = '#f5d90a'; ctx.lineWidth = 2;
+    ctx.strokeStyle = '#dcea3d'; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.moveTo(pr[0] * s - 10, pr[1] * s); ctx.lineTo(pr[0] * s + 10, pr[1] * s);
     ctx.moveTo(pr[0] * s, pr[1] * s - 10); ctx.lineTo(pr[0] * s, pr[1] * s + 10); ctx.stroke();
   }
@@ -131,7 +133,7 @@ function status() {
   document.getElementById('tb').textContent = tb;
   const st = document.getElementById('strip'); st.innerHTML = '';
   for (let j = 0; j < c.n; j++) {
-    const e = document.createElement('span');
+    const e = document.createElement('button'); e.title = `Fotograma ${j + 1}`;
     if (L[j]) e.className = 'ball'; else if (L[j] === null) e.className = 'none';
     if (j === k) e.classList.add('cur');
     e.onclick = () => { k = j; draw(); };
@@ -147,20 +149,27 @@ function drawLoupe() {
   loupe.style.top = Math.max(0, mouse.cy - W / 2) + 'px';
   lctx.imageSmoothingEnabled = false;
   lctx.drawImage(img, mouse.ix - src / 2, mouse.iy - src / 2, src, src, 0, 0, W, W);
-  lctx.strokeStyle = 'rgba(245,217,10,.8)'; lctx.lineWidth = 1;
+  lctx.strokeStyle = 'rgba(220,234,61,.8)'; lctx.lineWidth = 1;
   lctx.beginPath(); lctx.moveTo(W / 2, 0); lctx.lineTo(W / 2, W / 2 - 8); lctx.moveTo(W / 2, W / 2 + 8); lctx.lineTo(W / 2, W);
   lctx.moveTo(0, W / 2); lctx.lineTo(W / 2 - 8, W / 2); lctx.moveTo(W / 2 + 8, W / 2); lctx.lineTo(W, W / 2); lctx.stroke();
 }
 
-let saveTimer = null;
-function save() {
-  document.getElementById('saved').textContent = 'guardando…';
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(async () => {
-    const r = await fetch(`/m/${MID}/ball/labels`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(labels) });
-    document.getElementById('saved').textContent = r.ok ? 'guardado' : 'ERROR al guardar';
-  }, 400);
+let saveTimer = null, dirty = false, saving = null;
+const saved = (t, bad) => { const e = document.getElementById('saved'); e.textContent = t; e.className = 'small ' + (bad ? 'bad' : 'muted'); };
+function save() { dirty = true; saved('Guardando…'); clearTimeout(saveTimer); saveTimer = setTimeout(send, 400); }
+async function send() {
+  if (saving) { await saving; return send(); }
+  dirty = false;
+  saving = (async () => {
+    try {
+      const r = await fetch(`${ROOT}/m/${MID}/ball/labels`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(labels) });
+      if (!r.ok) throw new Error(`error ${r.status}`);
+      if (!dirty) saved('Guardado');
+    } catch (e) { dirty = true; saved(`No se ha guardado (${e.message}). Reintentando…`, true); clearTimeout(saveTimer); saveTimer = setTimeout(send, 3000); }
+  })();
+  await saving; saving = null;
 }
+addEventListener('beforeunload', e => { if (dirty || saving) e.preventDefault(); });
 
 function next() {
   if (k < clip().n - 1) k++;
@@ -186,6 +195,7 @@ cv.addEventListener('click', e => {
   save(); next();
 });
 addEventListener('keydown', e => {
+  if (e.ctrlKey || e.altKey || e.metaKey || !clips.length || (e.target.closest?.('a') && e.key === 'Enter')) return;
   if (e.key === 'n' || e.key === 'N' || e.key === ' ') { e.preventDefault(); lab()[k] = null; save(); next(); }
   else if (e.key === 'Enter') { const g = guess(); if (g) { e.preventDefault(); lab()[k] = [g[0], g[1]]; save(); next(); } }
   else if (e.key === 'ArrowRight') { if (k < clip().n - 1) k++; draw(); }
@@ -201,14 +211,13 @@ addEventListener('keydown', e => {
 });
 
 (async () => {
-  [PW, PH] = await (await fetch(`/m/${MID}/size`)).json();
-  clips = await (await fetch(`/m/${MID}/ball/clips`)).json();
-  labels = await (await fetch(`/m/${MID}/ball/labels`)).json();
-  pred = await (await fetch(`/m/${MID}/ball/pred`)).json();
+  try {
+    [[PW, PH], clips, labels, pred] = await Promise.all([get('/size'), get('/ball/clips'), get('/ball/labels'), get('/ball/pred')]);
+  } catch (e) { document.getElementById('wrap').innerHTML = `<div class="note bad">No se puede abrir: ${esc(e.message)}</div>`; clips = []; return; }
   // cada fotograma → lista de candidatas [[x, y, score], ...] (las propuestas antiguas eran una sola o null)
   for (const P of Object.values(pred))
     for (const k of Object.keys(P)) { const v = P[k]; P[k] = !v ? [] : Array.isArray(v[0]) ? v : [v]; }
-  if (!clips.length) { document.body.innerHTML = '<p style="padding:20px">No hay clips: ejecuta <code>padel ball-clips ' + MID + '</code></p>'; return; }
+  if (!clips.length) { document.getElementById('wrap').innerHTML = '<div class="card empty"><h2>Todavía no hay trozos que etiquetar</h2><p>Prepáralos en el apartado Avanzado del partido.</p></div>'; return; }
   // seguir donde se dejó
   ci = clips.findIndex(c => Object.keys(labels[c.id] || {}).length < c.n);
   if (ci < 0) ci = 0;

@@ -9,24 +9,34 @@ Se guarda todo (también la gente de fuera de la pista); el filtrado y la identi
 Coordenadas de imagen en píxeles del proxy (1280 de ancho, el alto según la proporción), igual que la calibración.
 """
 
+import ctypes
 import json
+import queue
 import subprocess
+import tempfile
+import threading
+import time
 from pathlib import Path
 
 import cv2
 import numpy as np
 import pandas as pd
 
+from padel.config import write_atomic
+from padel.perception.tables import PLAYER_COLS, empty, write_parquet
 from padel.video import input_args
 
 MODEL_DIR = Path(__file__).resolve().parents[2] / "models"
 NEAR_MODEL, FAR_MODEL = "yolo11m-pose.pt", "yolo11x-pose.pt"
 ANALYSIS_FPS = 7.5
-BATCH = 16
+BATCH = 8              # con 16 no va más rápido y ocupa 1 GB más en la GPU y 0,15 GB más de RAM
 # recortes de la mitad lejana: (rango de y en metros, ampliación, lote)
 FAR_CROPS = [((9.5, 21.5), 2.0, 16), ((15.5, 21.5), 3.0, 8)]
 PROXY_W = 1280
 L_ANKLE, R_ANKLE = 15, 16
+REF_W = 2304           # la ampliación del fondo es para vídeos hasta este ancho; con más (2.7K) se amplía menos: ve lo mismo y va 1,5 veces más rápido
+MAX_SIDE = 3200        # tope del lado largo de un recorte ampliado (con una calibración disparatada no cabría en la GPU)
+PROGRESS_S = 3.0       # cada cuánto se dice por dónde va
 STALE_PX = 40          # si la calibración mueve los recortes del fondo más que esto, hay que volver a detectar
 
 
@@ -58,23 +68,78 @@ def crop_box(H: np.ndarray, src_w: int, src_h: int, y_range: tuple[float, float]
     return int(x0), int(y0), int(x1), int(y1)
 
 
-def _frames(video: str, w: int, h: int, fps: float, until: float | None = None):
-    """Frames BGR del original a `fps`, decodificados con NVDEC vía ffmpeg."""
-    lim = ["-t", f"{until:.2f}"] if until else []
-    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-hwaccel", "cuda", *lim, *input_args(video), "-map", "0:v:0",
-           "-vf", f"fps={fps}", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, bufsize=w * h * 3 * 4)
-    size = w * h * 3
-    i = 0
+def load_yolo(name: str):
+    """Modelo de models/<name>; la primera vez se descarga solo (hace falta internet)."""
+    from ultralytics import YOLO
+
+    path = MODEL_DIR / name
+    MODEL_DIR.mkdir(exist_ok=True)
+    fresh = not path.exists()
+    try:
+        return YOLO(path)
+    except Exception as e:
+        if fresh:
+            path.unlink(missing_ok=True)       # que una descarga a medias no se dé por buena la próxima vez
+            raise RuntimeError(f"no se pudo descargar el modelo {name}: ¿hay internet? También puedes bajarlo de "
+                               f"https://github.com/ultralytics/assets/releases y dejarlo en {MODEL_DIR}") from e
+        raise RuntimeError(f"el modelo {path} está dañado: bórralo y se volverá a descargar") from e
+
+
+def _fp16() -> dict:
+    """Media precisión en la GPU (el argumento ha cambiado de nombre entre versiones de ultralytics)."""
+    import torch
+    from ultralytics.cfg import DEFAULT_CFG_DICT
+
+    if not torch.cuda.is_available():
+        return {}
+    return {"quantize": 16} if "quantize" in DEFAULT_CFG_DICT else {"half": True}
+
+
+def _decode(cmd: list[str], size: int, err):
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err, bufsize=0)
     try:
         while True:
-            buf = proc.stdout.read(size)
-            if len(buf) < size:
+            buf, n = bytearray(size), 0
+            view = memoryview(buf)
+            while n < size and (k := proc.stdout.readinto(view[n:])):
+                n += k
+            if n < size:
                 break
-            yield i, np.frombuffer(buf, np.uint8).reshape(h, w, 3)
-            i += 1
+            yield buf
+        if proc.wait():
+            raise subprocess.CalledProcessError(proc.returncode, "ffmpeg")
     finally:
         proc.kill()
+        proc.stdout.close()
+        proc.wait()
+
+
+def _frames(video: str, w: int, h: int, fps: float, until: float | None = None):
+    """Fotogramas BGR del original a `fps`. Se decodifica en la GPU (NVDEC) y solo se bajan a memoria los
+    fotogramas que se van a usar; si la GPU no puede con el vídeo, se decodifica con el procesador. Si ffmpeg
+    falla a mitad se lanza un error: un partido a medias no se puede dar por bueno."""
+    lim = ["-t", f"{until:.2f}"] if until else []
+    tail = ["-map", "0:v:0", "-f", "rawvideo", "-pix_fmt", "bgr24"]
+    # un hilo: con más, cada uno guarda sus fotogramas y ffmpeg pasa de 0,3 a 0,9 GB en 2.7K sin ir más rápido
+    ways = [(["-threads", "1", "-hwaccel", "cuda", "-hwaccel_output_format", "cuda"], f"fps={fps},hwdownload,format=nv12|p010le"),
+            (["-threads", "4"], f"fps={fps}")]
+    i = 0
+    for n, (hw, vf) in enumerate(ways):
+        with tempfile.TemporaryFile("w+") as err:
+            cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", *hw, *lim, *input_args(video),
+                   *tail[:2], "-filter_threads", "1", "-threads", "1", "-vf", vf, *tail[2:], "-"]
+            try:
+                for buf in _decode(cmd, w * h * 3, err):
+                    yield i, np.frombuffer(buf, np.uint8).reshape(h, w, 3)
+                    i += 1
+                return
+            except subprocess.CalledProcessError as e:
+                if i == 0 and n + 1 < len(ways):         # no llegó a dar ni uno: sin GPU o formato que no admite
+                    continue
+                err.seek(0)
+                msg = [x for x in err.read().strip().splitlines() if x]
+                where = f" en el minuto {i / fps / 60:.1f}" if i else ""
+                raise RuntimeError(f"no se pudo leer el vídeo{where}: {msg[-1] if msg else f'ffmpeg salió con {e.returncode}'}") from e
 
 
 def _dets(result, scale: float, offset: tuple[float, float]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -89,74 +154,183 @@ def _dets(result, scale: float, offset: tuple[float, float]) -> tuple[np.ndarray
     return b, result.boxes.conf.cpu().numpy(), k
 
 
+def _prefetch(it, size: int):
+    """Recorre `it` en otro hilo con hasta `size` elementos por delante: mientras la GPU mira unos fotogramas,
+    se van leyendo y recortando los siguientes. Los errores del hilo salen aquí."""
+    q: queue.Queue = queue.Queue(maxsize=size)
+    stop = threading.Event()
+
+    def put(x) -> bool:
+        while not stop.is_set():
+            try:
+                q.put(x, timeout=0.2)
+                return True
+            except queue.Full:
+                continue
+        return False
+
+    def work():
+        try:
+            for x in it:
+                if not put((x, None)):
+                    break
+            else:
+                put((None, StopIteration()))
+        except BaseException as e:
+            put((None, e))
+        finally:
+            it.close()
+    th = threading.Thread(target=work, daemon=True)
+    th.start()
+    try:
+        while True:
+            x, e = q.get()
+            if isinstance(e, StopIteration):
+                return
+            if e is not None:
+                raise e
+            yield x
+    finally:
+        stop.set()
+        th.join(timeout=5)
+
+
+def far_crops(H: np.ndarray, w: int, h: int) -> list[tuple[tuple[int, int, int, int], float, int, float]]:
+    """(caja, ampliación, lote, y mínima) de cada recorte del fondo; error claro si la calibración los saca de
+    la imagen (en vez de fallar a mitad o quedarse sin los jugadores del fondo)."""
+    out = []
+    for yr, scale, bs in FAR_CROPS:
+        x0, y0, x1, y1 = box = crop_box(H, w, h, yr)
+        if x1 - x0 < 0.05 * w or y1 - y0 < 16:
+            raise ValueError("la calibración pone el fondo de la pista fuera de la imagen: corrígela en la pestaña Pista")
+        out.append((box, min(scale * min(1.0, REF_W / w), MAX_SIDE / max(x1 - x0, y1 - y0)), bs, yr[0]))
+    return out
+
+
+def _trim() -> None:
+    """Devuelve al sistema la memoria que Python ya ha soltado (glibc se la queda «por si acaso»: aquí, cientos de MB)."""
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):          # no es Linux con glibc
+        pass
+
+
+def _dedupe(feet: np.ndarray, confs: np.ndarray, src: np.ndarray) -> np.ndarray:
+    """Misma persona vista en varias pasadas (pies a menos de 15 px): nos quedamos la más segura."""
+    keep = np.ones(len(feet), bool)
+    for p in range(len(feet)):
+        for q in range(p + 1, len(feet)):
+            if keep[p] and keep[q] and src[p] != src[q] and np.linalg.norm(feet[p] - feet[q]) < 15:
+                keep[q if confs[q] < confs[p] else p] = False
+    return keep
+
+
 def detect_players(video: str, meta: dict, court_json: Path, out: Path, progress=print,
                    until: float | None = None) -> pd.DataFrame:
-    from ultralytics import YOLO
+    import torch
 
-    near, far = YOLO(MODEL_DIR / NEAR_MODEL), YOLO(MODEL_DIR / FAR_MODEL)
-    H = np.array(json.loads(court_json.read_text())["H_img_to_court"])
     W, Hh = meta["width"], meta["height"]
+    H = np.array(json.loads(court_json.read_text())["H_img_to_court"])
+    crops = far_crops(H, W, Hh)
     to_proxy = PROXY_W / W
     proxy = (PROXY_W, int(round(Hh * to_proxy)))
-    crops = [(crop_box(H, W, Hh, yr), sc, bs, yr[0]) for yr, sc, bs in FAR_CROPS]
-    total = int((until or meta["duration"]) * ANALYSIS_FPS)
-    rows, batch = [], []
+    total = max(1, int(min(until or meta["duration"], meta["duration"]) * ANALYSIS_FPS))
+    progress(f"0/{total} fotogramas (0%)")
+    if not torch.cuda.is_available():
+        progress("sin tarjeta gráfica NVIDIA: va a tardar muchísimo")
+    near, far, fp16 = load_yolo(NEAR_MODEL), load_yolo(FAR_MODEL), _fp16()
+    limit: dict[int, int] = {}                 # lote máximo que cabe en la GPU en cada pasada
 
-    def predict(model, imgs, bs, **kw):
-        out = []
-        for k in range(0, len(imgs), bs):
-            out += model.predict(imgs[k:k + bs], classes=[0], half=True, verbose=False, **kw)
-        return out
+    def predict(model, which: int, imgs, bs, **kw):
+        res, k = [], 0
+        while k < len(imgs):
+            n = min(bs, limit.get(which, bs))
+            try:
+                res += model.predict(imgs[k:k + n], classes=[0], verbose=False, **fp16, **kw)
+                k += n
+            except torch.cuda.OutOfMemoryError:
+                if n == 1:
+                    raise RuntimeError("no hay memoria libre en la tarjeta gráfica: cierra otros programas que la "
+                                       "usen (juegos, edición de vídeo) y vuelve a intentarlo") from None
+                limit[which] = n // 2          # hay otro programa usándola: de menos en menos
+                torch.cuda.empty_cache()
+        return res
 
-    def flush():
-        idxs = [i for i, _ in batch]
+    def prepared():
+        """Lo que mira cada modelo, ya reducido o ampliado: el fotograma entero no hace falta guardarlo."""
+        frames = _frames(video, W, Hh, ANALYSIS_FPS, until)
+        try:
+            for i, f in frames:
+                yield i, [cv2.resize(f, proxy, interpolation=cv2.INTER_AREA)] + [
+                    cv2.resize(f[y0:y1, x0:x1], None, fx=sc, fy=sc, interpolation=cv2.INTER_CUBIC)
+                    for (x0, y0, x1, y1), sc, _, _ in crops]
+        finally:
+            frames.close()
+
+    cols: dict[str, list] = {c: [] for c in PLAYER_COLS}
+    chunks: list[pd.DataFrame] = []
+
+    def pack():
+        if cols["t"]:
+            chunks.append(pd.DataFrame(cols).astype({c: t for c, t in PLAYER_COLS.items() if t != "object"}))
+            for v in cols.values():
+                v.clear()
+
+    def flush(batch):
         dets = [[_dets(r, 1.0, (0, 0)) for r in
-                 predict(near, [cv2.resize(f, proxy, interpolation=cv2.INTER_AREA) for _, f in batch],
-                         BATCH, imgsz=1280, conf=0.25)]]
-        for (x0, y0, x1, y1), sc, bs, y_min in crops:
-            imgs = [cv2.resize(f[y0:y1, x0:x1], None, fx=sc, fy=sc, interpolation=cv2.INTER_CUBIC) for _, f in batch]
+                 predict(near, 0, [im[0] for _, im in batch], BATCH, imgsz=1280, conf=0.25)]]
+        for c, ((x0, y0, _, y1), sc, bs, y_min) in enumerate(crops, 1):
+            imgs = [im[c] for _, im in batch]
             imgsz = (max(imgs[0].shape[:2]) + 31) // 32 * 32       # sin volver a reducir el recorte
             res = []
-            for r in predict(far, imgs, bs, imgsz=imgsz, conf=0.1):
-                b, c, k = _dets(r, to_proxy / sc, (x0 * to_proxy, y0 * to_proxy))
+            for r in predict(far, c, imgs, bs, imgsz=imgsz, conf=0.1):
+                b, cf, k = _dets(r, to_proxy / sc, (x0 * to_proxy, y0 * to_proxy))
                 # solo personas enteras de su franja (los que salen cortados por abajo son de otra franja)
                 ok = (b[:, 3] < y1 * to_proxy - 3) & (to_court(foot_points(b, k), H)[:, 1] > y_min - 0.5)
-                res.append((b[ok], c[ok], k[ok]))
+                res.append((b[ok], cf[ok], k[ok]))
             dets.append(res)
-        for n, i in enumerate(idxs):
+        for n, (i, _) in enumerate(batch):
             parts = [d[n] for d in dets]
-            boxes = np.concatenate([p[0] for p in parts])
-            confs = np.concatenate([p[1] for p in parts])
-            kps = np.concatenate([p[2] for p in parts])
-            src = np.concatenate([[s] * len(p[0]) for s, p in enumerate(parts)]).astype(int)
+            boxes, confs, kps = (np.concatenate([p[j] for p in parts]) for j in range(3))
+            src = np.repeat(np.arange(len(parts)), [len(p[0]) for p in parts])
             feet = foot_points(boxes, kps)
-            # quitar duplicados entre pasadas (misma persona en varias): nos quedamos la más segura
-            keep = np.ones(len(boxes), bool)
-            for p in range(len(boxes)):
-                for q in range(p + 1, len(boxes)):
-                    if keep[p] and keep[q] and src[p] != src[q] and np.linalg.norm(feet[p] - feet[q]) < 15:
-                        keep[q if confs[q] < confs[p] else p] = False
             court = to_court(feet, H)
-            t = i / ANALYSIS_FPS
-            for j in np.flatnonzero(keep):
-                rows.append({"t": t, "conf": float(confs[j]), "src": int(src[j]),
-                             "x1": boxes[j, 0], "y1": boxes[j, 1], "x2": boxes[j, 2], "y2": boxes[j, 3],
-                             "fx": feet[j, 0], "fy": feet[j, 1], "cx": court[j, 0], "cy": court[j, 1],
-                             "kp": kps[j].astype(np.float16).tobytes()})
-        batch.clear()
+            for j in np.flatnonzero(_dedupe(feet, confs, src)):
+                row = (i / ANALYSIS_FPS, float(confs[j]), int(src[j]), *map(float, boxes[j]), *map(float, feet[j]),
+                       *map(float, court[j]), kps[j].astype(np.float16).tobytes())
+                for c, v in zip(PLAYER_COLS, row):
+                    cols[c].append(v)
+        if len(cols["t"]) > 20_000:
+            pack()                     # en listas de Python ocupan diez veces más
 
-    for i, frame in _frames(video, W, Hh, ANALYSIS_FPS, until):
-        batch.append((i, frame))
-        if len(batch) == BATCH:
-            flush()
-        if i % 1500 == 0:
-            progress(f"  {i}/{total} frames ({100 * i / max(total, 1):.0f}%)")
+    batch, last, n = [], time.monotonic(), 0
+    frames = _prefetch(prepared(), BATCH // 2)
+    try:
+        for i, ims in frames:
+            batch.append((i, ims))
+            n = i + 1
+            if len(batch) == BATCH:
+                flush(batch)
+                batch = []
+                if time.monotonic() - last >= PROGRESS_S:
+                    last = time.monotonic()
+                    _trim()
+                    progress(f"{n}/{total} fotogramas ({min(99, 100 * n // total)}%)")
+    finally:
+        frames.close()
     if batch:
-        flush()
-    df = pd.DataFrame(rows)
-    df.to_parquet(out)
+        flush(batch)
+    if n < 0.9 * total - 2 * ANALYSIS_FPS:
+        raise RuntimeError(f"el vídeo se corta en el minuto {n / ANALYSIS_FPS / 60:.1f} de "
+                           f"{total / ANALYSIS_FPS / 60:.1f}: el archivo está incompleto o dañado")
+    pack()
+    df = pd.concat(chunks, ignore_index=True) if chunks else empty(PLAYER_COLS)
+    if not len(df):
+        raise RuntimeError("no se ha visto a ningún jugador en todo el vídeo: ¿es un partido de pádel?")
     # dónde se buscó a los del fondo: si luego cambia la calibración, se sabe si hay que repetirlo
-    out.with_name("players_crops.json").write_text(json.dumps([c[0] for c in crops]))
+    write_parquet(df, out)
+    write_atomic(out.with_name("players_crops.json"), json.dumps([c[0] for c in crops]))
+    progress(f"{n}/{n} fotogramas (100%)")
     return df
 
 
@@ -167,10 +341,14 @@ def stale(md) -> bool:
     p, c = md / "players_crops.json", md / "court.json"
     if not p.exists() or not c.exists():
         return False
-    meta = json.loads((md / "meta.json").read_text())
-    H = np.array(json.loads(c.read_text())["H_img_to_court"])
-    now = [crop_box(H, meta["width"], meta["height"], yr) for yr, _, _ in FAR_CROPS]
-    return bool(np.abs(np.array(now, float) - np.array(json.loads(p.read_text()), float)).max() > STALE_PX)
+    try:
+        meta = json.loads((md / "meta.json").read_text())
+        old = np.array(json.loads(p.read_text()), float)
+        H = np.array(json.loads(c.read_text())["H_img_to_court"])
+        now = np.array([crop_box(H, meta["width"], meta["height"], yr) for yr, _, _ in FAR_CROPS], float)
+    except (OSError, ValueError, KeyError, np.linalg.LinAlgError):       # fichero que falta o a medias: no se sabe
+        return False
+    return now.shape != old.shape or bool(np.abs(now - old).max() > STALE_PX)
 
 
 def keypoints(kp_bytes: bytes) -> np.ndarray:

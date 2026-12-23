@@ -1,0 +1,410 @@
+"""Detección: pista, jugadores, golpes, puntos, ganador e identidad, con datos inventados (sin GPU ni vídeos)."""
+
+import json
+import subprocess
+
+import cv2
+import numpy as np
+import pandas as pd
+import pytest
+
+from padel import config, court
+from padel.config import Match, MatchDir
+from padel.events import ends, model, winner
+from padel.events.features import audio_features, grid, player_features, player_frames
+from padel.events.points import detect_points, hit_features
+from padel.events.serve import merge_repeated_serves
+from padel.perception import audio_hits, ball, ball_track, identity, players
+from padel.perception.tables import HIT_COLS, PLAYER_COLS, empty, read_hits, read_players, write_parquet
+
+W, H = 1280, 720
+CAM = np.array([0.72 * W, 5.2, -4.5, 3.8, 0.01, 0.2, 0.0])       # detrás del fondo cercano, a 3,8 m de alto
+
+
+@pytest.fixture
+def md(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    m = MatchDir("prueba")
+    m.save_match(Match(video=str(tmp_path / "v.mp4")))
+    (m / "meta.json").write_text(json.dumps({"width": 1920, "height": 1080, "fps": 50.0, "duration": 120.0}))
+    return m
+
+
+# ── pista ───────────────────────────────────────────────────────────
+def render(cam=CAM, far=True, center=True, net=True) -> np.ndarray:
+    """Pista de pádel vista por la cámara `cam`: suelo, líneas de 6 cm, red con su cinta y su sombra."""
+    P = court._pose(cam, (W, H))
+    img = np.full((H, W, 3), (120, 110, 100), np.uint8)
+
+    def quad(pts, color):
+        cv2.fillPoly(img, [np.round(court.project(P, pts) * 16).astype(np.int32)], color, cv2.LINE_AA, 4)
+    near = max(0.0, cam[2] + 3)
+    quad([(0, near, 0), (10, near, 0), (10, 20, 0), (0, 20, 0)], (90, 70, 40))
+    k = 0.03
+    quad([(0, 3.05 - k, 0), (10, 3.05 - k, 0), (10, 3.05 + k, 0), (0, 3.05 + k, 0)], (235, 235, 235))
+    if far:
+        quad([(0, 16.95 - k, 0), (10, 16.95 - k, 0), (10, 16.95 + k, 0), (0, 16.95 + k, 0)], (235, 235, 235))
+    if center:
+        quad([(5 - k, 3.05, 0), (5 + k, 3.05, 0), (5 + k, 16.95, 0), (5 - k, 16.95, 0)], (235, 235, 235))
+    if net:
+        quad([(0, 9.9, 0), (10, 9.9, 0), (10, 10.1, 0), (0, 10.1, 0)], (30, 25, 15))
+        quad([(0, 10, 0.84), (10, 10, 0.84), (10, 10, 0.92), (0, 10, 0.92)], (245, 245, 245))
+    noise = np.random.default_rng(0).normal(0, 1.5, img.shape)
+    return (img + noise).clip(0, 255).astype(np.uint8)
+
+
+CORNERS = [(0, 3.05, 0), (10, 3.05, 0), (0, 16.95, 0), (10, 16.95, 0), (0, 10, 0), (10, 10, 0)]
+
+
+def test_calibra_sola_una_pista_dibujada():
+    P = court.fit_camera(render())
+    assert P is not None
+    err = np.linalg.norm(court.project(P, CORNERS) - court.project(court._pose(CAM, (W, H)), CORNERS), axis=1)
+    assert err.max() < 8
+
+
+def test_no_se_inventa_la_pista():
+    noise = np.random.default_rng(1).integers(0, 255, (H, W, 3), np.uint8)
+    for img in (np.zeros((H, W, 3), np.uint8), noise, render(center=False)):
+        assert court.fit_camera(img) is None
+
+
+def test_una_calibracion_mala_se_rechaza():
+    """El fallo real: la línea de saque lejana puesta en el pie de la red."""
+    img = render()
+    good = court._pose(CAM, (W, H))
+    assert court.check(img, good) == []
+    world = np.float32([(0, 3.05), (10, 3.05), (0, 16.95), (10, 16.95)])
+    pts = np.float32(court.project(good, [(0, 3.05, 0), (10, 3.05, 0), (0, 10, 0), (10, 10, 0)]))
+    bad = court.camera_from_H(cv2.getPerspectiveTransform(pts, world), (W, H))
+    assert bad is None or court.check(img, bad)
+    moved = CAM.copy()
+    moved[4] += 0.03
+    assert court.check(img, court._pose(moved, (W, H)))
+
+
+def test_auto_calibrate_no_guarda_si_no_encaja(md, monkeypatch):
+    monkeypatch.setattr(court, "background", lambda m, n=25: np.zeros((H, W, 3), np.uint8))
+    assert court.auto_calibrate(md) is None and not (md / "court.json").exists()
+    monkeypatch.setattr(court, "background", lambda m, n=25: render())
+    assert court.auto_calibrate(md)["auto"].startswith("automática")
+    assert (md / "court.json").exists() and (md / "court_check.jpg").exists()
+
+
+def test_puntos_mal_puestos(md, monkeypatch):
+    monkeypatch.setattr(court, "background", lambda m, n=25: np.zeros((H, W, 3), np.uint8))
+    names = list(court.COURT_POINTS)
+    pix = court.project(court._pose(CAM, (W, H)), [(*court.COURT_POINTS[n], 0) for n in names])
+    good = {n: p.tolist() for n, p in zip(names, pix) if 0 <= p[0] < W and 0 <= p[1] < H}
+    assert court.save(md, good)["H_img_to_court"]
+    before = (md / "court.json").read_text()
+    line = {n: [100.0 + 50 * i, 200.0] for i, n in enumerate(good)}
+    mirror = {n: [W - p[0], p[1]] for n, p in good.items()}
+    for bad in (line, {n: [5.0, 5.0] for n in good}, mirror, dict(list(good.items())[:3])):
+        with pytest.raises(ValueError):
+            court.save(md, bad)
+    assert (md / "court.json").read_text() == before
+
+
+# ── tablas ──────────────────────────────────────────────────────────
+def test_tablas_vacias_dañadas_o_que_faltan(md):
+    p = md / "players.parquet"
+    with pytest.raises(FileNotFoundError, match="vuelve a detectar"):
+        read_players(p)
+    p.write_bytes(b"PAR1 a medias")
+    with pytest.raises(ValueError, match="dañado"):
+        read_players(p)
+    pd.DataFrame().to_parquet(p)                       # así se guardaba antes cuando no se veía a nadie
+    assert list(read_players(p).columns) == list(PLAYER_COLS)
+    write_parquet(empty(HIT_COLS), md / "audio_hits.parquet")
+    assert len(read_hits(md / "audio_hits.parquet")) == 0
+    assert not list(md.root.glob("*.tmp"))
+
+
+# ── jugadores ───────────────────────────────────────────────────────
+class Boxes:
+    def __init__(self, img):
+        import torch
+
+        h, w = img.shape[:2]
+        self.xyxy = torch.tensor([[w * .4, h * .3, w * .5, h * .7]])
+        self.conf = torch.tensor([.9])
+        self.data = torch.zeros(1, 17, 3)
+
+    def __len__(self):
+        return 1
+
+
+class Yolo:
+    """Una persona en cada imagen; con `room`, la «GPU» solo admite ese lote."""
+    room, asked = 99, []
+
+    def predict(self, imgs, **kw):
+        import torch
+
+        Yolo.asked.append(len(imgs))
+        if len(imgs) > Yolo.room:
+            raise torch.cuda.OutOfMemoryError("lleno")
+        return [type("R", (), {"boxes": Boxes(i), "keypoints": Boxes(i)})() for i in imgs]
+
+
+@pytest.fixture
+def match_with_video(md, monkeypatch):
+    v = md.match.video
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=320x180:r=25:d=6", "-pix_fmt",
+                    "yuv420p", "-g", "25", v], check=True)
+    (md / "meta.json").write_text(json.dumps({"width": 320, "height": 180, "fps": 25.0, "duration": 6.0}))
+    good = court._pose(CAM, (W, H))
+    Hi = np.linalg.inv(good[:, [0, 1, 3]])
+    (md / "court.json").write_text(json.dumps({"H_img_to_court": (Hi / Hi[2, 2]).tolist()}))
+    monkeypatch.setattr(players, "load_yolo", lambda name: Yolo())
+    monkeypatch.setattr(players, "_fp16", dict)
+    Yolo.room, Yolo.asked = 99, []
+    return md
+
+
+def run_players(md, log=None, **meta):
+    m = {**json.loads((md / "meta.json").read_text()), **meta}
+    return players.detect_players(md.match.video, m, md / "court.json", md / "players.parquet",
+                                  (log if log is not None else []).append)
+
+
+def test_jugadores(match_with_video):
+    md, log = match_with_video, []
+    df = run_players(md, log)
+    assert df.dtypes.astype(str).to_dict() == PLAYER_COLS and 40 <= df.t.nunique() <= 46
+    assert log[0].startswith("0/45 ") and log[-1].endswith("(100%)")
+    assert read_players(md / "players.parquet").equals(df) and not players.stale(md)
+    # si se mueve la pista, los recortes de antes ya no valen
+    c = json.loads((md / "court.json").read_text())
+    c["H_img_to_court"] = (np.array(c["H_img_to_court"]) @ np.array([[1, 0, 200], [0, 1, 150], [0, 0, 1.0]])).tolist()
+    (md / "court.json").write_text(json.dumps(c))
+    assert players.stale(md)
+    (md / "players_crops.json").write_text("[[1,")
+    assert not players.stale(md)
+
+
+def test_jugadores_con_la_gpu_llena(match_with_video):
+    Yolo.room = 3
+    assert len(run_players(match_with_video))
+    Yolo.room = 0
+    with pytest.raises(RuntimeError, match="memoria libre en la tarjeta"):
+        run_players(match_with_video)
+
+
+def test_un_video_cortado_no_se_da_por_bueno(match_with_video):
+    md = match_with_video
+    (md / "players.parquet").write_bytes(b"lo de antes")
+    with pytest.raises(RuntimeError, match="se corta en el minuto"):
+        run_players(md, duration=60.0)
+    config.Path(md.match.video).unlink()
+    with pytest.raises(RuntimeError, match="no se pudo leer el vídeo"):
+        run_players(md)
+    assert (md / "players.parquet").read_bytes() == b"lo de antes"
+
+
+def test_calibracion_fuera_de_la_imagen(match_with_video):
+    md = match_with_video
+    (md / "court.json").write_text(json.dumps({"H_img_to_court": [[1, 0, -9000], [0, 1, -9000], [0, 0, 1]]}))
+    with pytest.raises(ValueError, match="pestaña Pista"):
+        run_players(md)
+
+
+# ── golpes y puntos ─────────────────────────────────────────────────
+def wav(path, seconds, hits=(), sr=48000):
+    import soundfile as sf
+
+    rng = np.random.default_rng(0)
+    x = rng.normal(0, 1e-3, int(sr * seconds))
+    for t in hits:
+        i = int(t * sr)
+        x[i:i + 400] += rng.normal(0, 0.5, 400) * np.exp(-np.arange(400) / 80)
+    sf.write(path, x.astype(np.float32), sr)
+
+
+def test_golpes(tmp_path):
+    p = tmp_path / "a.wav"
+    for s in (0.0, 0.005):
+        wav(p, s)
+        assert list(audio_hits.detect_hits(p).columns)[:2] == ["t", "z"]
+    for sr in (48000, 44100):                       # con 44,1 kHz se iba desviando a lo largo del vídeo
+        wav(p, 60, (10.0, 59.0), sr)
+        t = audio_hits.detect_hits(p).query("z > 20").t.to_numpy()
+        assert np.abs(t - 10.0).min() < 0.02 and np.abs(t - 59.0).min() < 0.02
+
+
+def test_sin_golpes_o_sin_jugadores_no_revienta(md):
+    t, hits, pl = grid(20.0), empty(HIT_COLS), empty(PLAYER_COLS)
+    X = pd.concat([audio_features(t, hits), player_features(t, player_frames(pl))], axis=1)
+    hf = hit_features(hits, pl)
+    assert len(X) == len(t) and len(hf) == 0
+    assert detect_points(t, np.zeros(len(t)), hits, hf, np.zeros(0), pl) == []
+    assert merge_repeated_serves([(1.0, 5.0)], pl)[0]["start"] == 1.0
+    assert len(grid(0.0)) == 0
+    write_parquet(hits, md / "audio_hits.parquet")
+    write_parquet(pl, md / "players.parquet")
+    with pytest.raises(ValueError, match="ningún golpe"):
+        model.detect(md.id)
+    write_parquet(pd.DataFrame({"t": [1.0, 2.0], "z": [9.0, 9.0]}), md / "audio_hits.parquet")
+    with pytest.raises(ValueError, match="ningún jugador"):
+        model.detect(md.id)
+
+
+def fake_match(md, n=12):
+    """n puntos de 6 s cada 25 s: saque desde el fondo cercano (un punto por cada lado) y golpes cada 1,2 s; luego, silencio."""
+    starts = 5 + 25.0 * np.arange(n)
+    ht = np.concatenate([s + 1.2 * np.arange(6) for s in starts])
+    write_parquet(pd.DataFrame({"t": ht, "z": np.full(len(ht), 20.0)}), md / "audio_hits.parquet")
+    rows = []
+    for t in np.arange(0, starts[-1] + 12, 1 / players.ANALYSIS_FPS):
+        k = max(0, np.searchsorted(starts, t + 1.5) - 1)
+        s = starts[k]
+        near = [(3 + 4 * (k % 2), 0.3), (7 - 4 * (k % 2), 7)] if -1.5 < t - s < 0.4 else [(7, 3 + np.sin(t * 4)), (3, 7)]
+        for x, y in [*near, (3, 16.5), (7, 13)]:
+            rows.append((t, .9, 0, 0, 0, 30, 60, 15, 60, x, y, b""))
+    write_parquet(pd.DataFrame(rows, columns=list(PLAYER_COLS)).astype(
+        {c: k for c, k in PLAYER_COLS.items() if k != "object"}), md / "players.parquet")
+    (md / "meta.json").write_text(json.dumps({"width": 1920, "height": 1080, "fps": 50.0, "duration": starts[-1] + 12}))
+    return starts
+
+
+def test_segundo_saque(md):
+    """Dos saques desde el mismo sitio son falta y segundo saque… si van seguidos; si pasa medio minuto, no."""
+    rows = [(t, .9, 0, 0, 0, 30, 60, 15, 60, x, y, b"") for t in np.arange(0, 80, .13) for x, y in ((7, .3), (3, 7), (3, 16.5))]
+    pl = pd.DataFrame(rows, columns=list(PLAYER_COLS))
+    got = merge_repeated_serves([(5.0, 7.0), (12.0, 20.0), (60.0, 64.0)], pl)
+    assert [(p["start"], p["end"], p["repeats"]) for p in got] == [(5.0, 20.0, 1), (60.0, 64.0, 0)]
+
+
+def test_un_ordenador_sin_partidos_etiquetados_usa_lo_que_trae_el_programa(md, monkeypatch, tmp_path):
+    starts = fake_match(md)
+    assert model.BUNDLED.exists()
+    pts = model.detect(md.id)
+    assert pts and all(a["end"] <= b["start"] for a, b in zip(pts, pts[1:]))
+    assert sum(min(abs(p["start"] - s) for p in pts) < 1 for s in starts) >= len(starts) // 2
+    monkeypatch.setattr(model, "BUNDLED", tmp_path / "no_esta.npz")
+    monkeypatch.setattr(model.load_bundled, "__defaults__", (tmp_path / "no_esta.npz",))
+    with pytest.raises(RuntimeError, match="ningún partido etiquetado"):
+        model.detect(md.id)
+
+
+def test_el_final_solo_se_acorta():
+    class Fake:
+        def __init__(self, f):
+            self.f = f
+
+        def predict_proba(self, x):
+            return np.c_[1 - self.f(x), self.f(x)]
+
+        def predict(self, x):
+            return np.full(len(x), 0.6)
+    m = ends.EndModel([])
+    assert not m.ok
+    pts = [{"start": 0.0, "end": 9.0}, {"start": 20.0, "end": 21.5}, {"start": 40.0, "end": 41.0}]
+    t = np.array([0.1, 2.0, 4.0, 8.2, 20.1, 21.4])
+    X = pd.DataFrame({"z": np.ones(len(t))})
+    assert m.adjust(pts, t, X) == pts                          # sin entrenar no se toca nada
+    m.ok, m.inside, m.tail = True, Fake(lambda x: (x.ts.to_numpy() < 5).astype(float)), Fake(None)
+    out = m.adjust(pts, t, X)
+    assert [round(p["end"], 2) for p in out] == [4.6, 21.5, 41.0]
+    assert [p["start"] for p in out] == [0.0, 20.0, 40.0]
+
+
+# ── quién gana el punto ─────────────────────────────────────────────
+def answered(md, n, seed=0):
+    rng = np.random.default_rng(seed)
+    won = rng.random(n) > 0.5
+    df = pd.DataFrame({"a": won + rng.normal(0, 1, n), "b": rng.normal(size=n)}, index=[f"{i}.00" for i in range(n)])
+    return df, {k: bool(v) for k, v in zip(df.index, won)}
+
+
+def test_el_ganador_solo_se_entrena_si_cambian_las_respuestas(md, monkeypatch):
+    import sklearn.ensemble as se
+
+    fits, real = [], se.RandomForestClassifier.fit
+    monkeypatch.setattr(se.RandomForestClassifier, "fit", lambda self, *a, **k: fits.append(1) or real(self, *a, **k))
+    winner._models.clear()
+    feats, won = answered(md, winner.MIN_TRAIN + 20)
+    winner.save_training(md, feats, won)
+    first = winner.predict(md, feats)
+    n = len(fits)
+    assert n and winner.predict(md, feats) == first and len(fits) == n
+    mtime = (md / "winner_train.parquet").stat().st_mtime_ns
+    winner.save_training(md, feats, won)
+    assert (md / "winner_train.parquet").stat().st_mtime_ns == mtime
+    k = feats.index[0]
+    winner.save_training(md, feats, {**won, k: not won[k]})
+    winner.predict(md, feats)
+    assert len(fits) > n
+    # la confianza de lo ya respondido es la de un modelo que no lo ha visto: no puede acertarlo todo de memoria
+    assert np.mean([(first[k] > .5) == won[k] for k in won]) < 1.0
+
+
+def test_ganador_con_pocos_datos_o_ficheros_dañados(md):
+    feats, won = answered(md, winner.MIN_TRAIN + 5)
+    assert winner.predict(md, feats) == {}
+    winner.save_training(md, feats, {k: True for k in won})          # siempre gana el mismo lado
+    assert winner.predict(md, feats) == {}
+    (md / "winner_train.parquet").write_bytes(b"roto")
+    assert winner.predict(md, feats) == {}
+
+
+def test_las_pistas_se_rehacen_si_cambia_el_punto(md, monkeypatch):
+    calls = []
+
+    def feats(ctx, t, c, start, end, t_serve, serve_near):
+        calls.append(end)
+        return {"dur": end - t_serve, "serve_near": float(serve_near)}
+    monkeypatch.setattr(winner, "_Ctx", lambda m: None)
+    monkeypatch.setattr(winner, "features", feats)
+    d = md / "ball" / "points"
+    d.mkdir(parents=True)
+    t = np.arange(9, 22, 0.02)
+    for k in ("10.00", "50.00"):
+        np.savez_compressed(d / f"{k}.npz", t=t, c=np.zeros((0, 4), np.float32))
+    p = {"key": "10.00", "start": 10.0, "end": 19.0, "t_serve": 10.2, "serve_near": True}
+    assert len(winner.feature_table(md, [p])) == 1 and calls == [19.0]
+    winner.feature_table(md, [p])
+    assert calls == [19.0]
+    winner.feature_table(md, [{**p, "end": 15.0}])                   # el usuario ha acortado el punto
+    assert calls == [19.0, 15.0]
+    assert len(winner.feature_table(md, [{**p, "end": 40.0}])) == 0      # la bola no se siguió hasta ahí
+    (d / "50.00.npz").write_bytes(b"PK roto")
+    assert winner.load_cands(md, "50.00") is None
+    (md / "winner_feats.parquet").write_bytes(b"roto")
+    assert len(winner.feature_table(md, [p])) == 1
+
+
+def test_bola_sin_modelo_o_sin_video(md, tmp_path):
+    with pytest.raises(FileNotFoundError, match="falta el detector de bola"):
+        ball.load_model(tmp_path / "ball.pt")
+    (tmp_path / "ball.pt").write_bytes(b"roto")
+    with pytest.raises(RuntimeError, match="dañado"):
+        ball.load_model(tmp_path / "ball.pt")
+
+    class Net(__import__("torch").nn.Linear):
+        pass
+    with pytest.raises(RuntimeError, match="no se pudo leer el vídeo"):
+        ball_track.detect_window(md, -1.0, 2.0, Net(1, 1))
+
+
+# ── identidad ───────────────────────────────────────────────────────
+def test_identidad(md, monkeypatch):
+    fake_match(md, 3)
+    (md / "proxy.mp4").write_bytes(b"")
+    monkeypatch.setattr(identity, "proxy_size_of", lambda m: (W, H))
+    monkeypatch.setattr(identity, "_frame", lambda m, t, size: np.full((H, W, 3), 90, np.uint8))
+    pts = [{"key": f"{s:.2f}", "start": s, "end": s + 6, "t_serve": s, "serve_near": True} for s in (5.0, 30.0)]
+    df = identity.collect(md, pts)
+    assert set(df.key) == {"5.00", "30.00"} and (df[df.server].y < 1).all()
+    assert len(list((md / "identity" / "thumbs").iterdir())) == len(df) == len(identity.load_crops(md))
+    monkeypatch.setattr(identity, "_frame", lambda m, t, size: None)
+    with pytest.raises(RuntimeError, match="proxy.mp4"):
+        identity.collect(md, pts)
+    assert len(identity.load_crops(md)) == len(df)                   # lo de antes sigue
+    assert len(identity.collect(md, [])) == 0 and identity.analyse(md, []) is None
+    (md / "identity" / "crops.parquet").write_bytes(b"roto")
+    (md / "identity" / "names.json").write_text("{")
+    assert identity.load_crops(md) is None and identity.load_names(md) == {}
+    with pytest.raises(ValueError):
+        identity.save_names(md, None, {"A": ["a", "b"]})

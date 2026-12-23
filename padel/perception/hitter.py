@@ -11,8 +11,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from padel.perception.players import (FAR_CROPS, MODEL_DIR, FAR_MODEL, NEAR_MODEL, PROXY_W, _dets,
-                                      crop_box, foot_points, to_court)
+from padel.perception.players import (FAR_CROPS, FAR_MODEL, NEAR_MODEL, PROXY_W, _dets, _fp16, crop_box,
+                                      foot_points, load_yolo, to_court)
 from padel.video import seek_input
 
 WRISTS = (9, 10)
@@ -30,9 +30,8 @@ def read_window(video: str, t0: float, dur: float, w: int, h: int) -> list[np.nd
 
 class HitterDetector:
     def __init__(self, court_json: Path, meta: dict):
-        from ultralytics import YOLO
-
-        self.near, self.far = YOLO(MODEL_DIR / NEAR_MODEL), YOLO(MODEL_DIR / FAR_MODEL)
+        self.near, self.far = load_yolo(NEAR_MODEL), load_yolo(FAR_MODEL)
+        self.fp16 = _fp16()
         self.H = np.array(json.loads(court_json.read_text())["H_img_to_court"])
         self.W, self.Hh, self.fps = meta["width"], meta["height"], meta["fps"]
         (yr, sc, _) = FAR_CROPS[0]
@@ -48,8 +47,8 @@ class HitterDetector:
                     for f in frames]
         imgsz = (max(far_imgs[0].shape[:2]) + 31) // 32 * 32
         out = []
-        rn = self.near.predict(near_imgs, imgsz=1280, conf=0.25, classes=[0], half=True, verbose=False)
-        rf = self.far.predict(far_imgs, imgsz=imgsz, conf=0.1, classes=[0], half=True, verbose=False)
+        rn = self.near.predict(near_imgs, imgsz=1280, conf=0.25, classes=[0], verbose=False, **self.fp16)
+        rf = self.far.predict(far_imgs, imgsz=imgsz, conf=0.1, classes=[0], verbose=False, **self.fp16)
         for a, b in zip(rn, rf):
             bn, _, kn = _dets(a, 1.0, (0, 0))
             bf, _, kf = _dets(b, to_proxy / self.sc, (x0 * to_proxy, y0 * to_proxy))

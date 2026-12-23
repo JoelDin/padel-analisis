@@ -14,7 +14,7 @@ WINDOWS = [(-1, 0), (0, 1), (-2, 2), (-4, 4), (-8, -4), (4, 8)]
 
 
 def grid(duration: float) -> np.ndarray:
-    return np.arange(0, duration, STEP)
+    return np.arange(0, max(0.0, duration), STEP)
 
 
 def audio_features(t: np.ndarray, hits: pd.DataFrame) -> pd.DataFrame:
@@ -24,8 +24,8 @@ def audio_features(t: np.ndarray, hits: pd.DataFrame) -> pd.DataFrame:
         for a, b in WINDOWS:
             out[f"h{zmin}_{a}_{b}"] = np.searchsorted(ht, t + b) - np.searchsorted(ht, t + a)
         i = np.searchsorted(ht, t)
-        prev = np.where(i > 0, t - ht[np.maximum(i - 1, 0)], 30.0)
-        nxt = np.where(i < len(ht), ht[np.minimum(i, len(ht) - 1)] - t, 30.0)
+        prev = np.where(i > 0, t - ht[np.maximum(i - 1, 0)], 30.0) if len(ht) else np.full(len(t), 30.0)
+        nxt = np.where(i < len(ht), ht[np.minimum(i, len(ht) - 1)] - t, 30.0) if len(ht) else np.full(len(t), 30.0)
         out[f"since{zmin}"] = np.minimum(prev, 30.0)
         out[f"until{zmin}"] = np.minimum(nxt, 30.0)
     # fuerza media de los golpes cercanos
@@ -39,28 +39,32 @@ def audio_features(t: np.ndarray, hits: pd.DataFrame) -> pd.DataFrame:
 def player_frames(players: pd.DataFrame) -> pd.DataFrame:
     """Resumen por frame analizado: nº de jugadores por lado, formación de saque y velocidad media."""
     p = players[(players.cx.between(*COURT_X)) & (players.cy.between(*COURT_Y)) & (players.conf > 0.3)]
-    rows = []
-    prev = None
-    for t, f in p.groupby("t", sort=True):
-        near = f[f.cy <= 10]
-        far = f[f.cy > 10]
-        xy = f[["cx", "cy"]].to_numpy()
-        # velocidad: emparejar cada jugador con el más cercano del frame anterior (mismo lado)
-        speed = np.nan
-        if prev is not None and t - prev[0] < 0.5 and len(xy) and len(prev[1]):
-            d = np.linalg.norm(xy[:, None] - prev[1][None], axis=2).min(axis=1)
-            speed = float(np.clip(d, 0, 3).mean() / (t - prev[0]))
-        prev = (t, xy)
-        near_back = near.cy.min() if len(near) else np.nan     # el más retrasado del lado cercano
-        far_back = far.cy.max() if len(far) else np.nan
-        serve_near = len(near) >= 1 and near_back < 0.8 and len(far) >= 1 and far_back > 15.5
-        serve_far = len(far) >= 1 and far_back > 19.2 and len(near) >= 1 and near_back < 4.5
-        rows.append({"t": t, "n_near": len(near), "n_far": len(far), "speed": speed,
-                     "near_back": near_back, "far_back": far_back,
-                     "near_front": near.cy.max() if len(near) else np.nan,
-                     "far_front": far.cy.min() if len(far) else np.nan,
-                     "serve_near": float(serve_near), "serve_far": float(serve_far)})
-    return pd.DataFrame(rows).set_index("t")
+    p = p.sort_values("t", kind="stable")
+    tt, cx, cy = p.t.to_numpy(float), p.cx.to_numpy(float), p.cy.to_numpy(float)
+    ts, first = np.unique(tt, return_index=True)
+    n = len(ts)
+    fr = np.searchsorted(ts, tt)               # fotograma (0…n−1) de cada persona
+    is_near = cy <= 10
+
+    def per_frame(ufunc, mask, start):
+        out = np.full(n, start)
+        ufunc.at(out, fr[mask], cy[mask])
+        return np.where(np.isfinite(out), out, np.nan)
+    n_near, n_far = np.bincount(fr[is_near], minlength=n), np.bincount(fr[~is_near], minlength=n)
+    near_back, near_front = per_frame(np.minimum, is_near, np.inf), per_frame(np.maximum, is_near, -np.inf)
+    far_back, far_front = per_frame(np.maximum, ~is_near, -np.inf), per_frame(np.minimum, ~is_near, np.inf)
+    # velocidad: emparejar cada jugador con el más cercano del fotograma anterior
+    speed, xy, ends = np.full(n, np.nan), np.c_[cx, cy], np.r_[first[1:], len(tt)]
+    for k in range(1, n):
+        dt = ts[k] - ts[k - 1]
+        if dt < 0.5:
+            d = xy[first[k]:ends[k], None] - xy[None, first[k - 1]:ends[k - 1]]
+            speed[k] = np.minimum(np.sqrt((d * d).sum(axis=2)).min(axis=1), 3).mean() / dt
+    serve_near = (n_near >= 1) & (near_back < 0.8) & (n_far >= 1) & (far_back > 15.5)
+    serve_far = (n_far >= 1) & (far_back > 19.2) & (n_near >= 1) & (near_back < 4.5)
+    return pd.DataFrame({"n_near": n_near, "n_far": n_far, "speed": speed, "near_back": near_back, "far_back": far_back,
+                         "near_front": near_front, "far_front": far_front, "serve_near": serve_near.astype(float),
+                         "serve_far": serve_far.astype(float)}, index=pd.Index(ts, name="t"))
 
 
 def player_features(t: np.ndarray, pf: pd.DataFrame) -> pd.DataFrame:

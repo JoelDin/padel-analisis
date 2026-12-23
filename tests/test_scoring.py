@@ -150,8 +150,9 @@ def test_decode_match_detects_early_close_and_extra_points():
     # A saca; tras 40-15 se da el juego por acabado (cierre) y saca B
     obs = [RallyObs(0.9, S), RallyObs(0.9, S), RallyObs(0.005, S), RallyObs(0.9, S), RallyObs(0.5, N), RallyObs(0.5, N)]
     _, path = decode_match(obs, initial(ADV, "A"))
-    assert path[4].status == "cierre" and path[4].before.games == (0, 0)
-    assert path[4].after.games == (1, 0)
+    # el punto del cierre ya se juega con el juego anterior apuntado (igual que en replay_played)
+    assert path[4].status == "cierre" and path[3].after.point_label() == "40-15"
+    assert path[4].before.games == (1, 0) and path[4].before.server_team == "B"
     # A gana 4-0 pero sigue sacando dos puntos más (sobran) y luego saca B
     obs = [RallyObs(0.995, S)] * 4 + [RallyObs(0.5, S)] * 2 + [RallyObs(0.5, N)]
     _, path = decode_match(obs, initial(ADV, "A"))

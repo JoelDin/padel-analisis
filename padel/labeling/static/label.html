@@ -1,40 +1,40 @@
 <!doctype html>
-<html lang="es">
+<html lang="es" data-theme="dark">
 <head>
 <meta charset="utf-8">
-<title>Etiquetado de puntos</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Etiquetar a mano</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<script src="/static/js/theme.js"></script>
+<link rel="stylesheet" href="/static/app.css">
 <style>
-  :root { --bg:#14171c; --panel:#1d2128; --fg:#e6e8eb; --mute:#8b929c; --a:#4ea1ff; --b:#ff8a4e; --sel:#ffd84e; --line:#2c323c; }
-  * { box-sizing:border-box; }
-  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 system-ui,sans-serif; }
-  #wrap { display:grid; grid-template-columns:1fr 360px; gap:10px; padding:10px; height:100vh; }
-  #left { display:flex; flex-direction:column; gap:8px; min-width:0; }
-  #stage { position:relative; background:#000; flex:1; min-height:0; display:flex; justify-content:center; }
+  #wrap { display:grid; grid-template-columns:minmax(0,1fr) 470px; gap:12px; padding:12px; flex:1; min-height:0; }
+  #left { display:flex; flex-direction:column; gap:8px; min-width:0; min-height:0; }
+  #stage { position:relative; background:#000; border-radius:var(--r2); overflow:hidden; flex:1; min-height:0; display:flex; justify-content:center; align-items:center; }
   video, #overlay { max-width:100%; max-height:100%; }
   #overlay { position:absolute; pointer-events:none; }
   #overlay.cal { pointer-events:auto; cursor:crosshair; }
-  #bar { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
-  #score { font:600 20px ui-monospace,monospace; color:var(--sel); }
-  canvas.tl { width:100%; height:70px; background:var(--panel); border-radius:6px; cursor:pointer; display:block; }
+  #bar { display:flex; gap:14px; align-items:center; flex-wrap:wrap; min-height:30px; font-variant-numeric:tabular-nums; }
+  #score { font-weight:650; font-size:17px; }
+  canvas.tl { width:100%; height:70px; background:var(--surface2); border-radius:var(--r2); cursor:pointer; display:block; flex:none; }
   canvas#ov { height:22px; }
-  #side { background:var(--panel); border-radius:8px; padding:10px; overflow:auto; display:flex; flex-direction:column; gap:10px; }
-  table { border-collapse:collapse; width:100%; font-size:12px; }
-  td, th { padding:3px 4px; border-bottom:1px solid var(--line); text-align:left; white-space:nowrap; }
-  tr.sel td { background:#3a3420; }
-  tr { cursor:pointer; }
-  .A { color:var(--a); font-weight:600; } .B { color:var(--b); font-weight:600; }
-  kbd { background:#2c323c; border-radius:3px; padding:0 4px; font-size:11px; }
-  .help { color:var(--mute); font-size:12px; columns:2; }
-  .help div { break-inside:avoid; }
-  button, select { background:#2c323c; color:var(--fg); border:1px solid #3b424d; border-radius:5px; padding:4px 8px; }
-  #calpanel { display:none; flex-direction:column; gap:6px; }
-  #calpanel.on { display:flex; }
-  .pt { display:flex; justify-content:space-between; padding:2px 6px; border-radius:4px; cursor:pointer; }
-  .pt.cur { background:#3a3420; } .pt.done { color:#7fd47f; }
-  #msg { color:var(--sel); min-height:1.2em; }
+  #side { background:var(--surface); border:1px solid var(--line); border-radius:var(--r); padding:12px; overflow:auto; display:flex; flex-direction:column; gap:12px; }
+  #side table { border-collapse:collapse; width:100%; font-size:13px; }
+  #side td, #side th { padding:5px 5px; border-bottom:1px solid var(--line); text-align:left; white-space:nowrap; }
+  #side th { color:var(--muted); font-weight:500; }
+  tr.sel td { background:var(--ball-soft); }
+  tbody tr { cursor:pointer; } tbody tr:hover td { background:var(--surface2); }
+  #side .A, #score .A { color:var(--A-fg); font-weight:650; } #side .B, #score .B { color:var(--B-fg); font-weight:650; }
+  .help { font-size:13px; display:grid; gap:5px; }
+  #calpanel { display:none; flex-direction:column; gap:8px; } #calpanel.on { display:flex; }
+  .pt.cur { background:var(--ball-soft); } .pt.done { color:var(--ok); }
+  #msg { color:var(--ball-line); min-height:1.3em; }
+  #save-state { margin-left:auto; }
+  @media (max-width:960px) { .tool { height:auto; } #wrap { display:flex; flex-direction:column; } #stage { aspect-ratio:16/9; } }
 </style>
 </head>
 <body>
+<div class="tool"><header><a class="btn sm" id="volver" href="#">← Volver al partido</a><h1>Etiquetar a mano</h1><span id="title" class="muted"></span><span id="save-state" class="small muted" role="status"></span></header>
 <div id="wrap">
   <div id="left">
     <div id="stage"><video id="v" preload="auto"></video><canvas id="overlay"></canvas></div>
@@ -47,19 +47,19 @@
   </div>
   <div id="side">
     <div style="display:flex;gap:6px;align-items:center">
-      <strong id="title" style="flex:1"></strong>
-      <button id="calbtn">Calibrar pista</button>
+      <h2 class="grow">Puntos</h2>
+      <button id="calbtn" class="btn sm">Calibrar la pista</button>
     </div>
     <div id="calpanel">
-      <div style="color:var(--mute);font-size:12px">Pausa en un frame con la pista despejada. Elige un punto de la lista y haz clic sobre él en el vídeo (mínimo 4, cuantos más mejor). Los que no se vean, sáltalos.</div>
+      <div class="small muted">Pausa cuando se vea bien la pista. Elige un punto de la lista y haz clic sobre él en el vídeo (mínimo 4, cuantos más mejor). Los que no se vean, sáltalos.</div>
       <div id="ptlist"></div>
-      <div style="display:flex;gap:6px"><button id="calsave">Guardar calibración</button><button id="calclear">Borrar punto</button></div>
-      <div id="calres" style="font-size:12px;color:var(--mute)"></div>
+      <div style="display:flex;gap:6px"><button id="calsave" class="btn sm">Guardar calibración</button><button id="calclear" class="btn sm">Borrar punto</button></div>
+      <div id="calres" class="small muted"></div>
     </div>
-    <div class="help">
-      <div><kbd>Espacio</kbd> play/pausa</div>
+    <details><summary>Teclas</summary><div class="help">
+      <div><kbd>Espacio</kbd> pausar o seguir</div>
       <div><kbd>←</kbd><kbd>→</kbd> ±2 s (<kbd>⇧</kbd> ±0,5 s)</div>
-      <div><kbd>,</kbd><kbd>.</kbd> ±1 frame</div>
+      <div><kbd>,</kbd><kbd>.</kbd> un fotograma</div>
       <div><kbd>+</kbd><kbd>-</kbd> velocidad</div>
       <div><kbd>I</kbd> inicio de punto (saque)</div>
       <div><kbd>O</kbd> fin de punto (bola muerta)</div>
@@ -72,57 +72,70 @@
       <div><kbd>G</kbd> disteis el juego por acabado (mala cuenta)</div>
       <div><kbd>N</kbd> saltar a los siguientes golpes</div>
       <div><kbd>Supr</kbd> borrar punto</div>
-      <div><kbd>Z</kbd>/<kbd>X</kbd> zoom línea de tiempo</div>
-    </div>
-    <div id="players" style="font-size:12px"></div>
-    <table><thead><tr><th>#</th><th>inicio</th><th>dur</th><th>gana</th><th>saca</th><th>final</th><th>marcador tras el punto</th></tr></thead><tbody id="rows"></tbody></table>
+      <div><kbd>Z</kbd>/<kbd>X</kbd> acercar o alejar la línea de tiempo</div>
+    </div></details>
+    <div id="players" class="small"></div>
+    <table><thead><tr><th>#</th><th>inicio</th><th>dur</th><th>gana</th><th>saca</th><th>final</th><th title="Marcador después del punto">marcador</th></tr></thead><tbody id="rows"></tbody></table>
   </div>
-</div>
+</div></div>
 <script>
-const mid = location.pathname.split('/')[2];
+const ROOT = (document.documentElement.dataset.root || '').replace(/\/+$/, '');      // prefijo de todas las direcciones
+const mid = location.pathname.slice(ROOT.length).split('/')[2];
+document.getElementById('volver').href = `${ROOT}/m/${mid}#avanzado`;
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+async function get(p) { const r = await fetch(`${ROOT}/m/${mid}${p}`); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `error ${r.status}`); return r.json(); }
 const v = document.getElementById('v'), ov = document.getElementById('overlay');
 const tl = document.getElementById('tl'), ovc = document.getElementById('ov');
 let info, hits = [], rallies = [], scores = {}, status = {}, sel = -1, open = null, zoom = 120, players = [];
-const FPS = 30000 / 1001;
+let FPS = 30000 / 1001;
 const END_TYPES = { w: 'winner', u: 'no_forzado', f: 'forzado' };
 const fmt = s => { s = Math.max(0, s); const m = Math.floor(s / 60); return `${m}:${(s % 60).toFixed(1).padStart(4, '0')}`; };
 const msg = t => { document.getElementById('msg').textContent = t; clearTimeout(msg.h); msg.h = setTimeout(() => document.getElementById('msg').textContent = '', 2500); };
 
 async function load() {
-  info = await (await fetch(`/m/${mid}/info`)).json();
+  try { info = await get('/info'); } catch (e) { document.getElementById('wrap').innerHTML = `<div class="note bad">No se puede abrir el partido: ${esc(e.message)}</div>`; return; }
+  FPS = info.meta.fps || FPS;
   hits = info.hits;
   const t = info.match.teams;
   players = [...t.A, ...t.B];
-  document.getElementById('title').textContent = `${t.A.join('-')} vs ${t.B.join('-')}`;
+  document.getElementById('title').textContent = `${t.A.join(' y ')} contra ${t.B.join(' y ')}`;
   document.getElementById('players').innerHTML =
-    players.map((p, i) => `<span class="${i < 2 ? 'A' : 'B'}">${i + 1}:${p}</span>`).join(' · ') +
-    `<br><span class="A">A = ${t.A.join('-')}</span> · <span class="B">B = ${t.B.join('-')}</span>`;
-  rallies = (await (await fetch(`/m/${mid}/labels`)).json()).rallies;
-  v.src = `/m/${mid}/video`;
+    players.map((p, i) => `<span class="${i < 2 ? 'A' : 'B'}"><kbd>${i + 1}</kbd> ${esc(p)}</span>`).join(' · ') +
+    `<br><span class="A"><kbd>A</kbd> ${esc(t.A.join(' y '))}</span> · <span class="B"><kbd>B</kbd> ${esc(t.B.join(' y '))}</span>`;
+  try { rallies = (await get('/labels')).rallies; } catch (e) { document.getElementById('wrap').innerHTML = `<div class="note bad">No se pueden leer tus etiquetas: ${esc(e.message)}</div>`; return; }      // sin ellas no se deja seguir: guardar las borraría
+  v.src = `${ROOT}/m/${mid}/video`;
   await refreshScore();
   buildCal();
   render();
 }
 
-let saveTimer;
-function save() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(async () => {
-    rallies.sort((a, b) => a.start - b.start);
-    const r = await fetch(`/m/${mid}/labels`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ rallies }) });
-    const s = await r.json(); scores = s.scores || {}; status = s.status || {};
-    if (s.error) msg('Marcador: ' + s.error);
-    renderTable();
-  }, 300);
+let saveTimer = null, saving = null, dirty = false;
+const saveState = (t, bad) => { const e = document.getElementById('save-state'); e.textContent = t; e.className = 'small ' + (bad ? 'bad' : 'muted'); };
+function save() { dirty = true; saveState('Guardando…'); clearTimeout(saveTimer); saveTimer = setTimeout(send, 300); }
+async function send() {
+  if (saving) { await saving; return send(); }
+  dirty = false; const open_ = sel >= 0 ? rallies[sel] : null; rallies.sort((a, b) => a.start - b.start); if (open_) sel = rallies.indexOf(open_);
+  saving = (async () => {
+    try {
+      const r = await fetch(`${ROOT}/m/${mid}/labels`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ rallies }) });
+      const s = await r.json().catch(() => ({})); if (!r.ok) throw new Error(s.detail || `error ${r.status}`);
+      scores = s.scores || {}; status = s.status || {};
+      if (s.error) msg('Marcador: ' + s.error);
+      if (!dirty) saveState('Guardado');
+    } catch (e) { dirty = true; saveState(`No se ha guardado (${e.message}). Reintentando…`, true); clearTimeout(saveTimer); saveTimer = setTimeout(send, 3000); }
+  })();
+  await saving; saving = null; renderTable();
 }
-async function refreshScore() { const s = await (await fetch(`/m/${mid}/score`)).json(); scores = s.scores || {}; status = s.status || {}; }
+addEventListener('beforeunload', e => { if (dirty || saving) e.preventDefault(); });
+async function refreshScore() { try { const s = await get('/score'); scores = s.scores || {}; status = s.status || {}; } catch (e) { msg('Marcador: ' + e.message); } }
 // "[7-6] 2-1 30-15" → sets, juegos y puntos con el nombre de cada pareja
 function prettyScore(str) {
   const m = str.match(/^(?:\[(.*)\] )?(\d+)-(\d+) (.*)$/);
-  if (!m) return str;
+  if (!m) return esc(str);
   const [, sets, ga, gb, pts] = m, t = info.match.teams;
-  return `<span class="A">${t.A.join('-')}</span> vs <span class="B">${t.B.join('-')}</span> · ` +
-    (sets ? `sets ${sets} · ` : '') + `juegos ${ga}-${gb} · puntos ${pts}`;
+  return `<span class="A">${esc(t.A.join(' y '))}</span> contra <span class="B">${esc(t.B.join(' y '))}</span> · ` +
+    (sets ? `sets ${esc(sets)} · ` : '') + `juegos ${ga}-${gb} · puntos ${esc(pts)}`;
 }
 const STATUS = {
   sobra: ['sobra', 'el juego ya estaba ganado pero siguió sacando el mismo: no cuenta'],
@@ -131,8 +144,8 @@ const STATUS = {
 };
 const scoreOf = r => {
   const k = r.start.toFixed(2), st = STATUS[status[k]];
-  const tag = st ? ` <span style="color:var(--sel)" title="${st[1]}">${st[0]}</span>` : '';
-  return (scores[k] ?? (r.start < (info.match.start_time || 0) ? 'no cuenta' : '')) + tag;
+  const tag = st ? ` <span class="warn" title="${st[1]}">${st[0]}</span>` : '';
+  return esc(scores[k] ?? (r.start < (info.match.start_time || 0) ? 'no cuenta' : '')) + tag;
 };
 
 function current() {
@@ -146,7 +159,8 @@ function selectAt(t) {
 }
 
 document.addEventListener('keydown', e => {
-  if (e.target.tagName === 'INPUT') return;
+  if (e.ctrlKey || e.altKey || e.metaKey || ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName) || (e.target.closest?.('button, a, summary') && (e.key === ' ' || e.key === 'Enter'))) return;
+  if (!info || (calOn && !' ,.'.includes(e.key) && !e.key.startsWith('Arrow'))) return;
   const k = e.key.toLowerCase(), t = v.currentTime;
   const digit = e.code.startsWith('Digit') ? +e.code.slice(5) : 0;
   if (k === ' ') { v.paused ? v.play() : v.pause(); }
@@ -214,39 +228,39 @@ function drawTimeline() {
   c.clearRect(0, 0, W, H);
   rallies.forEach((r, i) => {
     const x0 = X(r.start), x1 = X(r.end ?? t);
-    c.fillStyle = r.winner === 'A' ? '#4ea1ff55' : r.winner === 'B' ? '#ff8a4e55' : '#ffffff22';
+    c.fillStyle = r.winner === 'A' ? css('--A') + '88' : r.winner === 'B' ? css('--B') + '88' : css('--line2') + '66';
     c.fillRect(x0, 0, Math.max(2, x1 - x0), H);
-    if (i === sel) { c.strokeStyle = '#ffd84e'; c.lineWidth = 2; c.strokeRect(x0, 1, x1 - x0, H - 2); }
+    if (i === sel) { c.strokeStyle = css('--ball-line'); c.lineWidth = 2; c.strokeRect(x0, 1, x1 - x0, H - 2); }
   });
-  c.fillStyle = '#cfd6df';
+  c.fillStyle = css('--fg');
   for (const [ht, z] of hits) {
     if (ht < t0 || ht > t0 + zoom) continue;
     const h = Math.min(1, z / 40) * (H - 8);
     c.fillRect(X(ht) - 1, H - h, 2 * devicePixelRatio, h);
   }
-  c.fillStyle = '#8b929c'; c.font = `${11 * devicePixelRatio}px system-ui`;
+  c.fillStyle = css('--muted'); c.font = `${11 * devicePixelRatio}px system-ui`;
   const step = zoom > 300 ? 60 : zoom > 60 ? 10 : 2;
-  for (let s = Math.ceil(t0 / step) * step; s < t0 + zoom; s += step) c.fillText(fmt(s), X(s) + 2, 12 * devicePixelRatio);
-  c.fillStyle = '#ffd84e'; c.fillRect(W / 2 - 1, 0, 2, H);
+  for (let s = Math.max(0, Math.ceil(t0 / step) * step); s < t0 + zoom; s += step) c.fillText(fmt(s), X(s) + 2, 12 * devicePixelRatio);
+  c.fillStyle = css('--ball-line'); c.fillRect(W / 2 - 1, 0, 2, H);
 }
 function drawOverview() {
   const W = ovc.width = ovc.clientWidth * devicePixelRatio, H = ovc.height = ovc.clientHeight * devicePixelRatio;
   const c = ovc.getContext('2d'), D = info.meta.duration || v.duration || 1;
   c.clearRect(0, 0, W, H);
   for (const r of rallies) {
-    c.fillStyle = r.winner === 'A' ? '#4ea1ff' : r.winner === 'B' ? '#ff8a4e' : '#aaa';
+    c.fillStyle = r.winner === 'A' ? css('--A') : r.winner === 'B' ? css('--B') : css('--line2');
     c.fillRect(r.start / D * W, 0, Math.max(1, ((r.end ?? r.start + 5) - r.start) / D * W), H);
   }
-  c.fillStyle = '#ffd84e'; c.fillRect(v.currentTime / D * W - 1, 0, 2, H);
+  c.fillStyle = css('--ball-line'); c.fillRect(v.currentTime / D * W - 1, 0, 2, H);
 }
 tl.addEventListener('click', e => { const f = e.offsetX / tl.clientWidth; v.currentTime = v.currentTime - zoom / 2 + f * zoom; selectAt(v.currentTime); render(); });
 ovc.addEventListener('click', e => { v.currentTime = e.offsetX / ovc.clientWidth * (info.meta.duration || v.duration); render(); });
 
 function renderTable() {
-  const pill = w => w ? `<span class="${w}">${w}</span>` : '';
+  const pill = w => w === 'A' || w === 'B' ? `<span class="${w}">${w}</span>` : '';
   document.getElementById('rows').innerHTML = rallies.map((r, i) =>
     `<tr data-i="${i}" class="${i === sel ? 'sel' : ''}"><td>${i + 1}</td><td>${fmt(r.start)}</td><td>${r.end ? (r.end - r.start).toFixed(1) : '…'}</td>` +
-    `<td>${pill(r.winner)}</td><td>${r.server ?? ''}${r.first_serve_fault ? ' <span title="primer saque fallado">2º</span>' : ''}</td><td>${r.end_type ? r.end_type + (r.by ? ' · ' + r.by : '') : ''}</td><td>${scoreOf(r)}${r.game_ended ? ' <span title="dado por terminado">(G)</span>' : ''}</td></tr>`).join('');
+    `<td>${pill(r.winner)}</td><td>${esc(r.server)}${r.first_serve_fault ? ' <span title="primer saque fallado">2º</span>' : ''}</td><td>${r.end_type ? esc(r.end_type.replace('_', ' ') + (r.by ? ' · ' + r.by : '')) : ''}</td><td>${scoreOf(r)}${r.game_ended ? ' <span title="dado por terminado">(G)</span>' : ''}</td></tr>`).join('');
 }
 document.getElementById('rows').addEventListener('click', e => {
   const tr = e.target.closest('tr'); if (!tr) return;
@@ -262,7 +276,7 @@ function render() {
   drawTimeline(); drawOverview(); renderTable(); drawCal();
 }
 v.addEventListener('timeupdate', () => { document.getElementById('time').textContent = fmt(v.currentTime); drawTimeline(); drawOverview(); });
-(function loop() { if (!v.paused) { drawTimeline(); } requestAnimationFrame(loop); })();
+(function loop() { if (!v.paused && info) { drawTimeline(); } requestAnimationFrame(loop); })();
 
 // ── calibración ──────────────────────────────────────────────
 let cal = {}, calCur = null, calOn = false, Hinv = null;
@@ -290,8 +304,8 @@ ov.addEventListener('click', e => {
 });
 document.getElementById('calclear').onclick = () => { delete cal[calCur]; drawCal(); };
 document.getElementById('calsave').onclick = async () => {
-  const r = await fetch(`/m/${mid}/court`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ points: cal }) });
-  if (!r.ok) return msg((await r.json()).detail);
+  let r; try { r = await fetch(`${ROOT}/m/${mid}/court`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ points: cal }) }); } catch { return msg('La aplicación no responde'); }
+  if (!r.ok) return msg((await r.json().catch(() => ({}))).detail || 'No se ha podido guardar');
   info.court = await r.json(); Hinv = invert3(info.court.H_img_to_court);
   const errs = Object.entries(info.court.reproj_error_m).map(([k, e]) => `${k}: ${(e * 100).toFixed(0)} cm`).join('<br>');
   document.getElementById('calres').innerHTML = 'Error de reproyección:<br>' + errs;
@@ -317,13 +331,15 @@ function drawCal() {
      [[0, 3.05], [10, 3.05]], [[0, 16.95], [10, 16.95]], [[5, 3.05], [5, 16.95]]].forEach(([p, q]) => seg(p, q));
   }
   for (const [n, [x, y]] of Object.entries(cal)) {
-    c.fillStyle = n === calCur ? '#ffd84e' : '#ff3b6b';
+    c.fillStyle = n === calCur ? css('--ball-line') : '#ff3b6b';
     c.beginPath(); c.arc(x * s, y * s, 5, 0, 7); c.fill();
     c.fillStyle = '#fff'; c.font = '11px system-ui'; c.fillText(n.replaceAll('_', ' '), x * s + 7, y * s - 7);
   }
 }
-window.addEventListener('resize', render);
-v.addEventListener('loadedmetadata', render);
+window.addEventListener('resize', () => info && render());
+window.addEventListener('beforeunload', () => v.pause());
+v.addEventListener('error', () => { if (info) document.getElementById('msg').textContent = document.documentElement.dataset.mode === 'web' ? 'No se puede ver el vídeo: elígelo en el Resumen del partido.' : 'No se puede ver el vídeo: falta la copia ligera. Créala desde el Resumen del partido.'; });
+v.addEventListener('loadedmetadata', () => info && render());
 load();
 </script>
 </body>

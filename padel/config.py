@@ -1,11 +1,14 @@
 """Configuración de un partido: reglas, jugadores y rutas de la caché."""
 
+import os
+import threading
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
-DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+# PADEL_DATA permite trabajar con otra carpeta de datos (pruebas, otro disco) sin tocar la de siempre
+DATA_DIR = Path(os.environ.get("PADEL_DATA") or Path(__file__).resolve().parent.parent / "data").resolve()
 
 
 class Rules(BaseModel):
@@ -20,9 +23,22 @@ class Rules(BaseModel):
     # per_set: solo al acabar cada set; never: nunca. El tie-break cuenta como un juego (sin cambios dentro).
     side_change: Literal["odd_games", "odd_games_and_set", "per_set", "never"] = "per_set"
 
+WEB = bool(os.environ.get("PADEL_WEB"))      # versión que corre dentro del navegador: sin ffmpeg, GPU ni procesos
+
+
+def write_atomic(path: Path, text: str) -> None:
+    """Escribe entero o nada: si se corta a mitad, el fichero de antes sigue intacto."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(text)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
 
 class Match(BaseModel):
     video: str                                         # ruta al vídeo original (nunca se modifica)
+    title: str | None = None                           # nombre que se ve en la biblioteca (por defecto, la fecha)
     teams: dict[str, list[str]] = Field(
         default_factory=lambda: {"A": ["A1", "A2"], "B": ["B1", "B2"]})
     rules: Rules = Field(default_factory=Rules)
@@ -74,8 +90,11 @@ class MatchDir:
 
     def save_match(self, match: Match) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
-        (self / "match.json").write_text(match.model_dump_json(indent=2))
+        write_atomic(self / "match.json", match.model_dump_json(indent=2))
 
     @staticmethod
     def all() -> list["MatchDir"]:
-        return [MatchDir(p.name) for p in sorted(DATA_DIR.iterdir()) if (p / "match.json").exists()]
+        if not DATA_DIR.exists():
+            return []
+        return [MatchDir(p.name) for p in sorted(DATA_DIR.iterdir())
+                if not p.name.startswith(".") and (p / "match.json").exists()]

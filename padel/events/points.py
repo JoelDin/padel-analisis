@@ -34,11 +34,11 @@ def _window_means(pf: pd.DataFrame, t: np.ndarray, a: float, b: float) -> pd.Dat
     return pd.DataFrame(m, columns=cols)
 
 
-def hit_features(hits: pd.DataFrame, players: pd.DataFrame) -> pd.DataFrame:
+def hit_features(hits: pd.DataFrame, players: pd.DataFrame, pf: pd.DataFrame | None = None) -> pd.DataFrame:
     """Rasgos de cada golpe oído para decidir si es un saque. Una fila por golpe con z >= HIT_MIN_Z."""
     h = hits[hits.z >= HIT_MIN_Z].reset_index(drop=True)
     ht, hz = h.t.to_numpy(), h.z.to_numpy()
-    pf = player_frames(players)
+    pf = player_frames(players) if pf is None else pf
     n = len(ht)
     idx = np.arange(n)
     X = pd.DataFrame({

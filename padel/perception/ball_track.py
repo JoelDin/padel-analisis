@@ -58,9 +58,9 @@ def candidates(prob: torch.Tensor, thr: float = THR, k: int = MAX_CAND) -> list[
 
 def _frames(video: str, t0: float, dur: float, size: tuple[int, int]):
     W, H = size
-    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-hwaccel", "cuda", "-t", f"{dur:.3f}",
-           *seek_input(video, t0, dur), "-map", "0:v:0", "-vf", f"scale={W}:{H}", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, bufsize=W * H * 3 * 2)
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-hwaccel", "cuda", "-threads", "2",
+           "-t", f"{dur:.3f}", *seek_input(video, t0, dur), "-map", "0:v:0", "-vf", f"scale={W}:{H}", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=W * H * 3 * 2)
     try:
         while True:
             buf = proc.stdout.read(W * H * 3)
@@ -69,11 +69,14 @@ def _frames(video: str, t0: float, dur: float, size: tuple[int, int]):
             yield np.frombuffer(buf, np.uint8).reshape(H, W, 3)
     finally:
         proc.kill()
+        proc.stdout.close()
+        proc.wait()
 
 
 def detect_window(md: MatchDir, t0: float, t1: float, model=None) -> tuple[np.ndarray, list[list[tuple]]]:
     """Candidatas de cada fotograma entre t0 y t1 (solo se guardan 3 fotogramas en memoria)."""
     fps = json.loads((md / "meta.json").read_text())["fps"]
+    t0 = max(0.0, t0)
     model = model or load_model()
     device = next(model.parameters()).device
     buf, batch, cands = [], [], []
@@ -95,6 +98,8 @@ def detect_window(md: MatchDir, t0: float, t1: float, model=None) -> tuple[np.nd
                 run()
         if batch:
             run()
+    if not buf:
+        raise RuntimeError(f"no se pudo leer el vídeo en el segundo {t0:.0f}: ¿está conectado el disco?")
     # la salida i corresponde al fotograma central (i + 1)
     t = t0 + (np.arange(len(cands)) + 1) / fps
     return t, cands

@@ -1,0 +1,212 @@
+"""Llevarse un partido a otro sitio: un fichero .padel con los datos, las respuestas y, si se quiere, un vídeo ligero.
+
+Sirve para revisarlo en la versión web (o en otro ordenador) y traer de vuelta las respuestas. Es un .zip con
+dos cosas sin comprimir: `datos.zip` (lo de data/<id>/ que hace falta) y `video.mp4` (la copia ligera). Así la
+web puede leer el vídeo directamente del fichero, sin cargarlo en memoria.
+
+No lleva las rutas de este ordenador, solo los nombres de los vídeos.
+"""
+
+import io
+import json
+import re
+import shutil
+import zipfile
+from pathlib import Path
+
+import pandas as pd
+
+from padel.config import DATA_DIR, Match, MatchDir, write_atomic
+from padel.video import is_concat, parts
+
+FORMAT = 1
+# lo único que se acepta al importar: nada de rutas raras ni ficheros que no toquen
+FILES = ["match.json", "meta.json", "points.json", "review.json", "winners.json", "labels.json", "court.json",
+         "background.jpg", "audio_hits.parquet", "players.parquet", "players_crops.json", "winner_feats.parquet",
+         "identity/crops.parquet", "identity/names.json", "videos.ffconcat"]
+THUMB = re.compile(r"identity/thumbs/\d{1,6}\.jpg")
+MAX_DATA = 400e6
+LIGHT = "ligero.mp4"
+
+
+def _portable(md: MatchDir) -> dict[str, str]:
+    """match.json, meta.json y la lista de vídeos sin las rutas de este ordenador."""
+    m = md.match
+    names = [Path(p).name for p in parts(m.video)] if not is_concat(m.video) or Path(m.video).exists() else []
+    out = {}
+    if is_concat(m.video):
+        out["videos.ffconcat"] = "ffconcat version 1.0\n" + "".join("file '" + n.replace("'", "'\\''") + "'\n" for n in names)
+        m.video = "videos.ffconcat"
+    else:
+        m.video = names[0]
+    out["match.json"] = m.model_dump_json(indent=1)
+    if (md / "meta.json").exists():
+        meta = json.loads((md / "meta.json").read_text())
+        for p in meta.get("parts", []):
+            p["file"] = Path(p["file"]).name
+        out["meta.json"] = json.dumps(meta)
+    return out
+
+
+def export(md: MatchDir, video: bool = False) -> Path:
+    """Escribe data/.exportar/<id>.padel y devuelve dónde está."""
+    from padel.library import match_date, title
+
+    buf, texts = io.BytesIO(), _portable(md)
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        m = md.match
+        z.writestr("partido.json", json.dumps({"app": "padel-recortes", "format": FORMAT, "id": md.id, "title": title(md, m),
+                                               "date": match_date(md, m)}, ensure_ascii=False))
+        for f in FILES:
+            p = md / f
+            if f in texts:
+                z.writestr(f, texts[f])
+            elif f == "players.parquet" and p.exists():
+                import pyarrow.parquet as pq
+
+                cols = [c for c in pq.read_schema(p).names if c != "kp"]       # la postura solo hace falta para la bola
+                tmp = io.BytesIO()
+                pd.read_parquet(p, columns=cols).to_parquet(tmp)
+                z.writestr(f, tmp.getvalue())
+            elif p.exists() and f != "videos.ffconcat":
+                z.write(p, f)
+        for p in sorted((md / "identity" / "thumbs").glob("*.jpg")):
+            z.write(p, f"identity/thumbs/{p.name}")
+    d = DATA_DIR / ".exportar"
+    d.mkdir(exist_ok=True)
+    for old in d.glob("*.padel"):             # solo se guarda la última exportación
+        old.unlink(missing_ok=True)
+    out, tmp = d / f"{md.id}.padel", d / f".{md.id}.tmp"
+    light = md / LIGHT
+    try:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as z:
+            z.writestr("datos.zip", buf.getvalue())
+            if video and light.exists():
+                z.write(light, "video.mp4")
+        tmp.replace(out)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return out
+
+
+def _open(src) -> tuple[zipfile.ZipFile, dict, zipfile.ZipFile | None]:
+    bad = ValueError("ese fichero no es un partido exportado (.padel)")
+    outer = None
+    try:
+        z = zipfile.ZipFile(src)
+        if "datos.zip" in z.namelist():
+            outer = z
+            if z.getinfo("datos.zip").file_size > MAX_DATA:
+                raise bad
+            z = zipfile.ZipFile(io.BytesIO(z.read("datos.zip")))
+        info = json.loads(z.read("partido.json"))
+        if info.get("app") != "padel-recortes":
+            raise bad
+    except (zipfile.BadZipFile, KeyError, json.JSONDecodeError, UnicodeDecodeError):
+        raise bad
+    if info.get("format", 0) > FORMAT:
+        raise ValueError("ese partido se exportó con una versión más nueva de la aplicación: actualízala")
+    if sum(i.file_size for i in z.infolist()) > MAX_DATA:
+        raise ValueError("ese fichero es demasiado grande")
+    return z, info, outer
+
+
+def _same(md: MatchDir, m: Match, meta: dict) -> bool:
+    """¿Es el mismo partido? Los mismos vídeos (por nombre) y la misma duración."""
+    here = json.loads((md / "meta.json").read_text()) if (md / "meta.json").exists() else {}
+    try:
+        names = {p.name for p in parts(md.match.video)}
+    except OSError:
+        return False
+    want = {p["file"] for p in meta.get("parts", [])} or {Path(m.video).name}
+    return names == want and abs(here.get("duration", 0) - meta.get("duration", 0)) < 1
+
+
+def import_(src) -> dict:
+    """Trae un .padel. Si el partido ya está aquí, solo se añaden las respuestas y los datos del partido (antes se
+    hace una copia de seguridad); si no, se crea. Devuelve {id, merged, answers}."""
+    from padel import library
+
+    z, info, outer = _open(src)
+    names = set(z.namelist())
+    m = Match.model_validate_json(z.read("match.json"))
+    meta = json.loads(z.read("meta.json")) if "meta.json" in names else {}
+    js = lambda f: json.loads(z.read(f)) if f in names else {}
+    for f in ("winners.json", "review.json"):
+        if not isinstance(js(f), dict) or not all(re.fullmatch(r"\+?\d+(\.\d+)?", k) and isinstance(v, dict) for k, v in js(f).items()):
+            raise ValueError("las respuestas de ese fichero están dañadas")
+    m.teams = {t: [str(n) for n in v] for t, v in m.teams.items()}
+    old = next((md for md in MatchDir.all() if _same(md, m, meta)), None) if meta else None
+    if old:
+        library.backup()
+        return {"id": old.id, "merged": True, "answers": _merge(old, m, js)}
+    mid = re.sub(r"[^\w-]", "_", str(info.get("id") or "partido"))[:80].strip("_") or "partido"
+    base, n = mid, 2
+    while (DATA_DIR / mid).exists():
+        mid, n = f"{base}_{n}", n + 1
+    md = MatchDir(mid)
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = DATA_DIR / f".importando_{mid}"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        for f in names:
+            if f in FILES or THUMB.fullmatch(f):
+                (tmp / f).parent.mkdir(parents=True, exist_ok=True)
+                (tmp / f).write_bytes(z.read(f))
+        m.title = m.title or info.get("title")
+        if is_concat(m.video):
+            m.video = str(md / "videos.ffconcat")
+        else:
+            m.video = Path(m.video).name            # nunca una ruta de fuera
+        write_atomic(tmp / "match.json", m.model_dump_json(indent=2))
+        if outer and "video.mp4" in outer.namelist():
+            with outer.open("video.mp4") as a, open(tmp / "proxy.mp4", "wb") as b:
+                shutil.copyfileobj(a, b, 1 << 20)
+        tmp.rename(md.root)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return {"id": mid, "merged": False, "answers": sum(1 for r in js("winners.json").values() if r.get("winner"))}
+
+
+def _merge(md: MatchDir, m: Match, js) -> int:
+    """Las respuestas de fuera sobre las de aquí. Lo que solo estaba aquí se conserva. Devuelve cuántas cambian."""
+    from padel import library
+
+    here = md.match
+    library.rename_players(md, here.teams, m.teams)
+    changed = 0
+    for f in ("review.json", "winners.json"):
+        mine = json.loads((md / f).read_text()) if (md / f).exists() else {}
+        theirs = js(f)
+        changed += sum(1 for k, v in theirs.items() if mine.get(k) != v)
+        if theirs:
+            write_atomic(md / f, json.dumps({**mine, **theirs}, indent=1, ensure_ascii=False))
+    names = js("identity/names.json")
+    if names:
+        (md / "identity").mkdir(exist_ok=True)
+        write_atomic(md / "identity" / "names.json", json.dumps(names))
+    m.video, m.title = here.video, here.title or m.title
+    md.save_match(m)
+    return changed
+
+
+def make_light(md: MatchDir, log) -> str:
+    """Copia muy ligera del vídeo (640 px, unos 200 MB por hora) para llevársela a la web o al móvil."""
+    from padel.ingest import _ffmpeg, has_nvenc
+    from padel.video import input_args
+
+    meta = json.loads((md / "meta.json").read_text())
+    local = (md / "proxy.mp4").exists()
+    src = ["-i", str(md / "proxy.mp4")] if local else input_args(md.match.video)
+    enc = ["-c:v", "h264_nvenc", "-preset", "p6", "-b:v", "420k", "-maxrate", "900k", "-bufsize", "1800k"] if has_nvenc() else \
+        ["-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-maxrate", "900k", "-bufsize", "1800k"]
+    audio = ["-i", str(md / "audio.wav"), "-map", "0:v:0", "-map", "1:a:0"] if local and (md / "audio.wav").exists() else \
+        ["-map", "0:v:0", "-map", "0:a:0?"]
+    tmp = md / "ligero.tmp.mp4"
+    try:
+        _ffmpeg(["-hwaccel", "cuda" if has_nvenc() else "auto", *src, *audio, "-vf", "scale=640:-2,fps=25", *enc, "-pix_fmt", "yuv420p", "-g", "50",
+                 "-c:a", "aac", "-b:a", "40k", "-ac", "1", "-movflags", "+faststart", str(tmp)], meta["duration"], log)
+        tmp.replace(md / LIGHT)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return f"{(md / LIGHT).stat().st_size / 1e6:.0f} MB"

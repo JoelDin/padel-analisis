@@ -19,30 +19,32 @@ data/<id>/identity/names.json      {"A": {"Ana": [rasgos medios], ...}, "B": {..
 """
 
 import json
+import os
+import shutil
 import subprocess
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
 import pandas as pd
 
-from padel.config import MatchDir
+from padel.config import MatchDir, write_atomic
+from padel.perception.tables import empty, read_players, write_parquet
 from padel.video import proxy_size_of
 
 H_BINS, S_BINS, V_BINS = 12, 4, 4
 THUMB_H = 96
+FFMPEGS = 4          # fotogramas que se sacan a la vez (cada uno es un ffmpeg de un hilo)
+CROP_COLS = {"i": "int64", "t": "float64", "key": "object", "when": "object", "near": "bool", "server": "bool",
+             "x": "float64", "y": "float64", "f": "object"}
 
 
-def _dir(md: MatchDir):
-    d = md / "identity"
-    (d / "thumbs").mkdir(parents=True, exist_ok=True)
-    return d
-
-
-def _frame(md: MatchDir, t: float) -> np.ndarray | None:
-    w, h = proxy_size_of(md)
-    raw = subprocess.run(["ffmpeg", "-loglevel", "error", "-ss", f"{t:.3f}", "-i", str(md / "proxy.mp4"),
+def _frame(md: MatchDir, t: float, size: tuple[int, int]) -> np.ndarray | None:
+    w, h = size
+    raw = subprocess.run(["ffmpeg", "-loglevel", "error", "-nostdin", "-threads", "1", "-ss", f"{t:.3f}", "-i", str(md / "proxy.mp4"),
                           "-frames:v", "1", "-vf", f"scale={w}:{h}", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
-                         capture_output=True).stdout
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
     return np.frombuffer(raw, np.uint8).reshape(h, w, 3) if len(raw) == w * h * 3 else None
 
 
@@ -65,13 +67,12 @@ ZONES = [(0.2, 0.5, 0.25),    # camiseta, centro
          (0.9, 1.0, 0.0)]     # zapatillas (las hay de colores muy distintos aunque la ropa se parezca)
 
 
-def features(img: np.ndarray, box) -> np.ndarray | None:
+def features(hsv: np.ndarray, box) -> np.ndarray | None:
     """Rasgos de la ropa de una persona: un histograma de color por zona (camiseta, mangas, pantalón, zapatillas)."""
     x1, y1, x2, y2 = [float(v) for v in box]
     w, h = x2 - x1, y2 - y1
     if h < 20:
         return None
-    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
 
     def zone(a, b, m):
         ya, yb = int(y1 + a * h), int(y1 + b * h)
@@ -80,52 +81,92 @@ def features(img: np.ndarray, box) -> np.ndarray | None:
     return np.concatenate([_hist(zone(*z)) for z in ZONES])
 
 
+def _in_order(fn, jobs):
+    """fn(x) de cada trabajo en varios hilos, en orden y sin adelantarse más de unos pocos (cada fotograma ocupa)."""
+    with ThreadPoolExecutor(FFMPEGS) as ex:
+        wait: deque = deque()
+        for x in jobs:
+            wait.append((x, ex.submit(fn, x)))
+            if len(wait) >= 2 * FFMPEGS:
+                j, f = wait.popleft()
+                yield j, f.result()
+        while wait:
+            j, f = wait.popleft()
+            yield j, f.result()
+
+
 def collect(md: MatchDir, points: list[dict]) -> pd.DataFrame:
-    """Rasgos y miniaturas de los jugadores en cada punto. `points`: [{key, start, end, t_serve, serve_near}]."""
-    d = _dir(md)
-    players = pd.read_parquet(md / "players.parquet")
+    """Rasgos y miniaturas de los jugadores en cada punto. `points`: [{key, start, end, t_serve, serve_near}].
+    Lo anterior solo se sustituye cuando está todo hecho."""
+    if not (md / "proxy.mp4").exists():
+        raise FileNotFoundError("falta el vídeo reducido (proxy.mp4): vuelve a preparar el vídeo")
+    players = read_players(md / "players.parquet")
     players = players[(players.conf > 0.3) & players.cx.between(-1.5, 11.5) & players.cy.between(-4, 24)]
-    rows = []
+    jobs = []
     for p in points:
         for when, t in (("saque", p["t_serve"] - 0.3), ("medio", (p["start"] + p["end"]) / 2)):
             w = players[(players.t - t).abs() < 0.1]
-            if not len(w):
-                continue
-            tt = w.t.iloc[(w.t - t).abs().argmin()]
-            w = w[w.t == tt]
-            img = _frame(md, float(tt))
+            if len(w):
+                tt = float(w.t.iloc[(w.t - t).abs().argmin()])
+                jobs.append((p, when, tt, w[w.t == tt]))
+    d = md / "identity"
+    d.mkdir(parents=True, exist_ok=True)
+    tmp = d / f".thumbs.{os.getpid()}"
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir()
+    rows, seen, size = [], 0, proxy_size_of(md)
+    try:
+        for (p, when, tt, w), img in _in_order(lambda j: _frame(md, j[2], size), jobs):
             if img is None:
                 continue
+            seen += 1
+            hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
             server = None
             if when == "saque":                 # el sacador: el más retrasado del lado que saca
                 side = w[w.cy <= 10] if p["serve_near"] else w[w.cy > 10]
                 if len(side):
                     server = side.cy.idxmin() if p["serve_near"] else side.cy.idxmax()
             for i, r in w.iterrows():
-                f = features(img, (r.x1, r.y1, r.x2, r.y2))
+                f = features(hsv, (r.x1, r.y1, r.x2, r.y2))
                 if f is None:
                     continue
                 n = len(rows)
                 x1, y1, x2, y2 = (int(max(0, v)) for v in (r.x1, r.y1, r.x2, r.y2))
                 crop = img[y1:y2, x1:x2]
                 if crop.size:
-                    cv2.imwrite(str(d / "thumbs" / f"{n}.jpg"),
+                    cv2.imwrite(str(tmp / f"{n}.jpg"),
                                 cv2.resize(crop, (max(1, int(crop.shape[1] * THUMB_H / crop.shape[0])), THUMB_H)))
-                rows.append({"i": n, "t": float(tt), "key": p["key"], "when": when, "near": bool(r.cy <= 10),
+                rows.append({"i": n, "t": tt, "key": p["key"], "when": when, "near": bool(r.cy <= 10),
                              "server": i == server, "x": float(r.cx), "y": float(r.cy), "f": f.tolist()})
-    df = pd.DataFrame(rows)
-    df.to_parquet(d / "crops.parquet")
+        if jobs and not seen:
+            raise RuntimeError("no se ha podido sacar ninguna imagen del vídeo reducido (proxy.mp4): vuelve a preparar el vídeo")
+        df = pd.DataFrame(rows) if rows else empty(CROP_COLS)
+        shutil.rmtree(d / "thumbs", ignore_errors=True)
+        tmp.replace(d / "thumbs")
+        write_parquet(df, d / "crops.parquet")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
     return df
 
 
 def load_crops(md: MatchDir) -> pd.DataFrame | None:
+    """Lo recogido por `collect`, o None si no se ha hecho o el fichero está dañado (hay que repetirlo)."""
     p = md / "identity" / "crops.parquet"
-    return pd.read_parquet(p) if p.exists() else None
+    if not p.exists():
+        return None
+    try:
+        df = pd.read_parquet(p)
+    except Exception:
+        return None
+    return df if set(CROP_COLS) <= set(df.columns) else None
 
 
 def load_names(md: MatchDir) -> dict:
     p = md / "identity" / "names.json"
-    return json.loads(p.read_text()) if p.exists() else {}
+    try:
+        return json.loads(p.read_text()) if p.exists() else {}
+    except ValueError:
+        return {}
 
 
 def _mean(df: pd.DataFrame) -> np.ndarray:
@@ -195,6 +236,8 @@ def analyse(md: MatchDir, rows: list[dict]) -> dict | None:
 def save_names(md: MatchDir, ana: dict, chosen: dict[str, list[str]]) -> None:
     """`chosen`: {"A": [nombre del grupo 0, nombre del grupo 1], "B": [...]}, con los grupos del primer set
     en que aparece cada pareja → color medio de cada nombre."""
+    if not ana or not ana.get("sets"):
+        raise ValueError("aún no se ha podido separar a los jugadores de cada pareja: no hay a quién poner nombre")
     out = load_names(md)
     for team, names in chosen.items():
         st = next((s for s in sorted(ana["sets"]) if team in ana["sets"][s]), None)
@@ -202,4 +245,5 @@ def save_names(md: MatchDir, ana: dict, chosen: dict[str, list[str]]) -> None:
             continue
         means = ana["sets"][st][team]["means"]
         out[team] = {names[0]: means[0], names[1]: means[1]}
-    (_dir(md) / "names.json").write_text(json.dumps(out))
+    (md / "identity").mkdir(exist_ok=True)
+    write_atomic(md / "identity" / "names.json", json.dumps(out))

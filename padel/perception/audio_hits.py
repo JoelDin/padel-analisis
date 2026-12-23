@@ -43,17 +43,21 @@ def onset_strength(wav_path) -> tuple[np.ndarray, float]:
             ref = np.vstack([mag[:1] if prev_mag is None else prev_mag, mag[:-1]])
             out.append(np.maximum(0, mag - ref).sum(1))
             prev_mag, tail = mag[-1:], buf[n * hop:]
-    return np.concatenate(out), NFFT / 2 / sr
+    return np.concatenate(out) if out else np.zeros(0, np.float32), NFFT / 2 / sr
 
 
 def detect_hits(wav_path, min_z: float = 5.0, min_gap_s: float = 0.15) -> pd.DataFrame:
     """Devuelve DataFrame con t (s) y z (fuerza normalizada robusta)."""
     flux, offset = onset_strength(wav_path)
+    if not len(flux):
+        return pd.DataFrame({"t": np.zeros(0), "z": np.zeros(0)})
+    sr = sf.info(wav_path).samplerate
+    hop_s = int(sr * HOP_S) / sr         # el paso de verdad: con 44,1 kHz no son 5 ms justos y se iría desviando
     med = np.median(flux)
     mad = np.median(np.abs(flux - med)) * 1.4826 + 1e-9
     z = (flux - med) / mad
     peaks, props = signal.find_peaks(z, height=min_z, distance=int(min_gap_s / HOP_S))
-    return pd.DataFrame({"t": peaks * HOP_S + offset, "z": props["peak_heights"]})
+    return pd.DataFrame({"t": peaks * hop_s + offset, "z": props["peak_heights"]})
 
 
 def hit_rate(hits: pd.DataFrame, duration: float, step: float = 0.5, window: float = 4.0) -> pd.DataFrame:

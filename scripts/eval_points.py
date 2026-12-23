@@ -1,64 +1,26 @@
-"""Evalúa la detección de puntos completa (en juego + saques + unión de saques repetidos) contra las
-etiquetas del set 1, entrenando con una mitad y midiendo con la otra (en los dos sentidos).
+"""Evalúa la detección de puntos completa (en juego + saques + unión de saques repetidos + final del punto)
+contra lo etiquetado a mano, siempre con validación cruzada: cada trozo del tramo etiquetado se predice con
+modelos entrenados solo con los demás trozos (nunca han visto sus etiquetas).
 
-uso: PADEL_MATCH=<id> uv run python scripts/eval_points.py [players.parquet]
+uso: PADEL_MATCH=<id> uv run python scripts/eval_points.py [2 3 5 8] [--variantes] [--finales]
+
+Los números son en cuántos trozos partir (por defecto 2, por mitades). --variantes compara además los parámetros
+de PointParams, y --finales lista los puntos cuyo final se va más de un segundo.
 """
-import json
 import os
 import sys
 
 import numpy as np
-import pandas as pd
-from sklearn.ensemble import HistGradientBoostingClassifier
 
-from padel.events.features import audio_features, grid, labels_on_grid, player_features, player_frames
-from padel.events.points import PointParams, detect_points, hit_features, serve_targets
+from padel.config import MatchDir
+from padel.events import model as M
+from padel.events.points import PointParams, detect_points
 from padel.events.rallies import SegParams, evaluate
 
-D = "data/" + os.environ["PADEL_MATCH"]
-T0, T1, MID = 60.0, 2345.0, 1200.0
-R = [r for r in json.load(open(D + "/labels.json"))["rallies"] if r["start"] >= 62]
-L = [(r["start"], r["end"]) for r in R]
-h = pd.read_parquet(D + "/audio_hits.parquet")
-pl = pd.read_parquet(sys.argv[1] if len(sys.argv) > 1 and sys.argv[1].endswith(".parquet") else D + "/players.parquet")
-pl = pl[pl.t < T1 + 15]
-
-t = grid(T1)
-t = t[t >= T0]
-X = pd.concat([audio_features(t, h), player_features(t, player_frames(pl))], axis=1)
-y = labels_on_grid(t, L)
-hf = hit_features(h, pl)
-hf = hf[(hf.t >= T0) & (hf.t < T1)].reset_index(drop=True)
-ys = serve_targets(R, hf)
-HF = hf.drop(columns="t")
-
-prob, p_serve = np.zeros(len(t)), np.zeros(len(hf))
-for tr, te in [(t < MID, t >= MID), (t >= MID, t < MID)]:
-    clf = HistGradientBoostingClassifier(max_iter=300, learning_rate=0.05, max_leaf_nodes=15).fit(X[tr], y[tr])
-    prob[te] = clf.predict_proba(X[te])[:, 1]
-for tr, te in [(hf.t < MID, hf.t >= MID), (hf.t >= MID, hf.t < MID)]:
-    c = HistGradientBoostingClassifier(max_iter=200, learning_rate=0.05, max_leaf_nodes=8,
-                                       min_samples_leaf=10).fit(HF[tr], ys[tr])
-    p_serve[te.to_numpy()] = c.predict_proba(HF[te])[:, 1]
-
-pred_s = p_serve >= 0.4
-print(f"saques: TP {(pred_s & ys).sum()} FP {(pred_s & ~ys).sum()} FN {(~pred_s & ys).sum()} (de {ys.sum()})")
-
-
-def show(name, pts):
-    e = evaluate([(d["start"], d["end"]) if isinstance(d, dict) else d for d in pts], L)
-    print(f"{name:34s} {e['tp']}/{len(L)} falsos {e['n_pred'] - e['tp']:2d} inicio±{e['start_abs_med']:.2f} fin±{e['end_abs_med']:.2f}"
-          f" tiempo cubierto {e['time_recall']:.3f} sobrante {1 - e['time_precision']:.3f}"
-          f"  fallados {[round(a) for a, _ in e['missed']]}  falsos {[round(a) for a, _ in e['false']]}")
-    return e
-
-
-variants = {
-    "base": PointParams(),
+VARIANTS = {
     "sin unir saques": PointParams(merge_offset=99),
     "falta máx 7": PointParams(max_fault_dur=7),
     "falta máx 12": PointParams(max_fault_dur=12),
-    "falta sin límite": PointParams(max_fault_dur=999),
     "descartar sin saque": PointParams(drop_no_serve=True),
     "umbral saque 0.25": PointParams(serve_thr=0.25),
     "umbral saque 0.6": PointParams(serve_thr=0.6),
@@ -67,53 +29,71 @@ variants = {
     "sin continuar": PointParams(continue_gap=0),
     "continuar 3.2": PointParams(continue_gap=3.2),
     "sin mirar atrás": PointParams(lookback=0.5),
-    "mirar atrás 5": PointParams(lookback=5.0),
     "sin saques sueltos": PointParams(orphan_thr=2),
     "saques sueltos 0.5": PointParams(orphan_thr=0.5),
-    "saques sueltos 0.9": PointParams(orphan_thr=0.9),
-    "unir con margen 0.3": PointParams(merge_offset=0.3),
     "unir con margen 0.5": PointParams(merge_offset=0.5),
 }
-for name, pp in variants.items():
-    show(name, detect_points(t, prob, h, hf, p_serve, pl, pp))
 
-if "--debug" in sys.argv:
-    faults = [r["start"] for r in R if r.get("first_serve_fault")]
-    pts = detect_points(t, prob, h, hf, p_serve, pl, PointParams(merge_offset=99))
-    from padel.events.serve import merge_repeated_serves
-    m = merge_repeated_serves([(d["start"], d["end"]) for d in pts], pl, min_offset=0.0)
-    for f in faults:
-        near = [d for d in pts if f - 3 <= d["start"] <= f + 15]
-        print(f"falta en {f:.0f}:", [(round(d["start"], 1), "cerca" if d["near"] else "lejos", round(d["x"], 2), d["half"])
-                                    for d in near])
-    for d in merge_repeated_serves([(d["start"], d["end"]) for d in pts], pl, min_offset=0.5):
-        if d["start"] < 260 or 570 < d["start"] < 760:
-            print(round(d["start"], 1), "cerca" if d["near"] else "lejos", round(d["x"], 2), d["half"], d["repeats"])
-    print("todos:")
-    for d in pts:
-        if d["start"] < 400:
-            print(" ", round(d["start"], 1), "cerca" if d["near"] else "lejos", round(d["x"], 2), round(d["p_near"], 2))
-    print("detalle:")
-    for d in detect_points(t, prob, h, hf, p_serve, pl):
-        if 1195 < d["start"] < 1260:
-            print(" ", {k: (round(v, 2) if isinstance(v, float) else v) for k, v in d.items()})
-    for i in np.flatnonzero((hf.t > 1200) & (hf.t < 1250)):
-        print("  golpe", round(hf.t[i], 2), "z", round(hf.z[i]), "p_saque", round(p_serve[i], 2), "since", round(hf.since[i], 2))
-    m = (t > 1225) & (t < 1245)
-    print("  prob", list(zip(t[m], prob[m].round(2))))
-    pd.set_option("display.width", 250); pd.set_option("display.max_columns", 30)
-    cols = ["t", "z", "since", "until", "n_prev3", "n_prev6", "b_speed", "b_n_near", "b_n_far", "b_near_back", "b_far_back",
-            "b_near_front", "b_far_front", "b_serve_near", "b_serve_far"]
-    q = hf.assign(p=p_serve, y=ys)
-    print("saques no detectados:"); print(q[(q.y) & (q.p < 0.4)][cols + ["p"]].round(2).to_string())
-    print("falsos saques:"); print(q[(~q.y) & (q.p >= 0.4)][cols + ["p"]].round(2).to_string())
-    print("mediana saques:"); print(q[q.y][cols].median().round(2).to_dict())
-    from padel.render.cut import PRE_S as PRE, POST_S as POST
-    pts = detect_points(t, prob, h, hf, p_serve, pl)
-    e = evaluate([(d["start"], d["end"]) for d in pts], L)
-    print(f"con márgenes del recorte ({PRE}s antes, {POST}s después):")
+
+def cross(d: M.MatchData, k: int) -> M.Prediction:
+    """Predicción de todo el tramo etiquetado partido en k trozos, cada uno con lo aprendido de los demás."""
+    a, b = d.labeled
+    edges = np.linspace(a, b, k + 1)
+    out = M.Prediction(np.zeros(len(d.t)), np.zeros(len(d.hf)), [])
+    ht, H = d.hf.t.to_numpy(), d.hf.drop(columns="t")
+    for lo, hi in zip(edges[:-1], edges[1:]):
+        m = M.fit([M._examples(d, r) for r in ((a, lo), (hi, b)) if r[1] - r[0] > 1])
+        mi, mh = M._in(d.t, (lo, hi)), M._in(ht, (lo, hi))
+        out.prob[mi] = m.instant.predict_proba(d.X[mi])[:, 1]
+        out.p_serve[mh] = m.serve.predict_proba(H[mh])[:, 1]
+        out.ends.append(((lo, hi), m.end))
+    return out
+
+
+def show(name: str, d: M.MatchData, pts: list[dict]) -> np.ndarray:
+    """Una línea de resultados; devuelve cuánto se va el final de cada punto etiquetado (NaN si no se encontró)."""
+    pts = [p for p in pts if d.labeled[0] <= p["start"] < d.labeled[1]]
+    e = evaluate([(p["start"], p["end"]) for p in pts], d.rallies)
+    err = np.full(len(d.rallies), np.nan)
     for i, j in e["matches"]:
-        a, b = pts[i]["start"], pts[i]["end"]
-        la, lb = L[j]
-        if a - PRE > la + 0.05 or b + POST < lb - 0.05:
-            print(f"  etiqueta {la:7.1f}-{lb:7.1f}  detectado {a:7.1f}-{b:7.1f}  falta inicio {max(0, a - PRE - la):.1f}s fin {max(0, lb - b - POST):.1f}s")
+        err[j] = pts[i]["end"] - d.rallies[j][1]
+    x = err[np.isfinite(err)]
+    print(f"{name:22s} {e['tp']}/{len(d.rallies)} falsos {e['n_pred'] - e['tp']:2d} inicio±{e['start_abs_med']:.2f} "
+          f"fin±{e['end_abs_med']:.2f} (media {np.abs(x).mean():.2f}; >1 s tarde {(x > 1).sum()}, pronto {(x < -1).sum()}; "
+          f">2 s tarde {(x > 2).sum()}, pronto {(x < -2).sum()}) cubierto {e['time_recall']:.3f} "
+          f"sobrante {1 - e['time_precision']:.3f}  fallados {[round(a) for a, _ in e['missed']]} "
+          f"falsos {[round(a) for a, _ in e['false']]}", flush=True)
+    return err
+
+
+def main():
+    d = M.load(MatchDir(os.environ["PADEL_MATCH"]))
+    if not d.labeled:
+        sys.exit("ese partido no tiene puntos etiquetados")
+    for k in [int(a) for a in sys.argv[1:] if a.isdigit()] or [2]:
+        pred = cross(d, k)
+        s = pred.p_serve >= PointParams().serve_thr
+        m = M._in(d.hf.t.to_numpy(), d.labeled)
+        print(f"── en {k} trozos. Saques: bien {(s & d.ys)[m].sum()}, de más {(s & ~d.ys)[m].sum()}, "
+              f"sin ver {(~s & d.ys)[m].sum()}")
+
+        def points(pp=PointParams()):
+            return detect_points(d.t, pred.prob, d.hits, d.hf, pred.p_serve, d.players, pp)
+        old = show("sin corregir el final", d, points())
+        new = show("con final corregido", d, M.fix_ends(d, pred, points()))
+        gain = np.abs(old) - np.abs(new)
+        gain = gain[np.isfinite(gain)]
+        rng = np.random.default_rng(0)
+        lo, hi = np.percentile(rng.choice(gain, (4000, len(gain))).mean(axis=1), [2.5, 97.5])
+        print(f"   el error del final baja {gain.mean():.2f} s de media (intervalo del 95 %: {lo:.2f} a {hi:.2f})")
+        if "--variantes" in sys.argv:
+            for name, pp in VARIANTS.items():
+                show(name, d, M.fix_ends(d, pred, points(pp)))
+        if "--finales" in sys.argv:
+            for (a, b), o, n in zip(d.rallies, old, new):
+                if abs(n) > 1:
+                    print(f"   punto {a:7.1f}–{b:7.1f}: el final se va {n:+.1f} s (antes {o:+.1f})")
+
+
+if __name__ == "__main__":
+    main()
