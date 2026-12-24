@@ -294,5 +294,5 @@ def find(video_id: str, params: PointParams = PointParams()) -> dict:
                        "p_ok": min(q["p_ok"], p["p_ok"])}
         else:
             out.append(p)
-    maybe = [q for q in missed(target.t, pred.prob, out) if m.counts(q["start"] + 0.15)]
+    maybe = [q for q in missed(target.t, pred.prob, out, target.hf.t.to_numpy(), pred.p_serve) if m.counts(q["start"] + 0.15)]
     return {"points": out, "maybe": maybe}

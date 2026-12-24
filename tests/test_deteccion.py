@@ -313,6 +313,12 @@ def test_el_segundo_saque_no_es_el_bote():
     assert second_serve({**r, "end": 12.0}, hf) is None
 
 
+def test_un_punto_corto_no_se_une_al_siguiente():
+    pl = pd.DataFrame([{"t": t, "cx": x, "cy": y, "conf": .9} for t in np.arange(0, 40, .1) for x, y in ((6.5, .3), (3, 8), (2, 19), (8, 19))])
+    assert [r["repeats"] for r in merge_repeated_serves([(5.0, 7.0), (15.0, 20.0)], pl)] == [1]          # falta: vuelve a sacar
+    assert [r["repeats"] for r in merge_repeated_serves([(5.0, 10.0), (19.0, 25.0)], pl)] == [0, 0]      # han pasado 14 s
+
+
 def test_un_saque_oido_dos_veces_es_un_solo_punto():
     ht = np.array([5.0, 5.5, 7.0, 9.0, 20.0, 24.0])
     serve = np.array([.1, .8, 0, 0, .9, .9])
@@ -324,9 +330,14 @@ def test_se_avisa_de_un_rato_de_juego_sin_punto():
     t = grid(80.0)
     pts = [{"start": 5.0, "end": 12.0}, {"start": 50.0, "end": 60.0}, {"start": 75.0, "end": 79.0}]
     on = lambda *s: sum(((t >= a) & (t < b)) * .9 for a, b in s)
-    assert missed(t, on((5, 12), (28, 31), (50, 60)), pts) == [{"start": 26.0, "end": 33.0}]
-    assert missed(t, on((15, 18), (45, 48), (28, 29), (66, 69)), pts) == []      # junto a un punto (falta, final) o muy corto
-    assert missed(t, on((0, 3)), pts) == [] == missed(t, on((28, 31)), [])       # antes del primero: peloteo
+    no = np.zeros(0)
+    assert missed(t, on((5, 12), (28, 31), (50, 60)), pts, no, no) == [{"start": 26.0, "end": 33.0}]
+    assert missed(t, on((15, 18), (45, 48), (28, 29), (66, 69)), pts, no, no) == []      # junto a un punto (falta, final) o muy corto
+    assert missed(t, on((0, 3)), pts, no, no) == [] == missed(t, on((28, 31)), [], no, no)       # antes del primero: peloteo
+    # un saque sin juego detrás: una doble falta (a 28 y 35 s) es una sola pregunta; a 42 s es el primer saque del punto de 50
+    ht, serve = np.array([13.0, 20.0, 28.0, 35.0, 42.0]), np.array([.9, .1, .8, .6, .9])
+    got = missed(t, on((28, 31)), pts, ht, serve)
+    assert [(q["start"], q["end"], q["p_serve"]) for q in got] == [(27.85, 32.0, .8)]
 
 
 def test_lo_seguro_que_es_un_punto():

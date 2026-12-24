@@ -84,9 +84,9 @@ El resumen de cada partido dice siempre qué toca ahora.
 
 | Parte | Resultado medido |
 |---|---|
-| **Encontrar los puntos** | 253 de 262 (97 %) en partidos que no había visto, con 9 de más |
-| **Dónde empieza y acaba cada uno** | En el 88 % de los puntos está todo en su sitio: el inicio a menos de 1,5 s y el final a menos de 3 s |
-| **Saber de cuáles dudar** | Pregunta por 1 de cada 10 puntos en el partido más claro y por 1 de cada 3 en los más difíciles; de los demás, 9 de cada 10 están bien del todo. También pregunta si ve jugar un rato y no ha encontrado el punto |
+| **Encontrar los puntos** | 254 de 262 (97 %) en partidos que no había visto, con 9 de más |
+| **Dónde empieza y acaba cada uno** | En el 89 % de los puntos está todo en su sitio: el inicio a menos de 1,5 s y el final a menos de 3 s |
+| **Saber de cuáles dudar** | Pregunta por 1 de cada 10 puntos en el partido más claro y por 1 de cada 3 en los más difíciles; de los demás, 9 de cada 10 están bien del todo. También pregunta si ve jugar un rato, o un saque suelto, y no ha encontrado el punto |
 | **Reconocer la pista** | De 27 cámaras probadas, 13 solas y bien. En el resto no se lo inventa: pide marcarla |
 | **Marcador** | Cuadra en 99 de 100 puntos con los ganadores dichos a mano. Con la mitad sin responder, acierta el 67 % |
 | **Proponer quién ganó, por la bola** | 57 %: todavía no sirve para fiarse. El detector de bola no viene incluido: hay que entrenarlo |

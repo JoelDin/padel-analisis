@@ -71,14 +71,14 @@ def server_x(players: pd.DataFrame, t_serve: float, near: bool, window: tuple[fl
 
 def merge_repeated_serves(segs: list[tuple[float, float]], players: pd.DataFrame,
                           min_offset: float = 0.15, max_fault_dur: float = 7.0,
-                          max_wait: float = 20.0) -> list[dict]:
+                          max_wait: float = 13.0) -> list[dict]:
     """Cada saque sale del lado contrario al anterior. Si la misma pareja vuelve a sacar desde el mismo
     lado, el saque anterior no acabó en punto (falta, red…): se olvida y se une al siguiente, las veces
     que haga falta. Solo se fusiona cuando la posición está clara (a más de `min_offset` m del centro)
     y el saque anterior duró poco (`max_fault_dur`): una falta es el saque y, como mucho, un intento
     de resto; si duró más, fue un punto jugado y lo que falla es que se perdió un saque por medio. Tampoco si
-    pasan más de `max_wait` s hasta el siguiente saque: el segundo se saca enseguida (en los partidos de prueba,
-    casi siempre antes de 13 s), y sin este tope se encadenaban puntos distintos en uno de varios minutos.
+    pasan más de `max_wait` s de un saque al otro: el segundo se saca enseguida (en los partidos de prueba, entre 4 y
+    12,5 s después), y con más tiempo lo que se unía eran puntos distintos: uno corto y el siguiente.
 
     Se saca pegado a la línea central, a un lado o al otro, así que el lado es la x del sacador
     respecto a la línea central.
@@ -97,7 +97,7 @@ def merge_repeated_serves(segs: list[tuple[float, float]], players: pd.DataFrame
         prev = out[-1] if out else None
         if (prev is not None and prev["near"] == i["near"] and prev["half"] is not None
                 and prev["half"] == i["half"] and prev["end"] - prev["own_start"] <= max_fault_dur
-                and i["start"] - prev["end"] <= max_wait):
+                and i["start"] - prev["own_start"] <= max_wait):
             i = {**i, "start": prev["start"], "repeats": prev["repeats"] + 1}
             out[-1] = i
         else:

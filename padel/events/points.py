@@ -120,7 +120,7 @@ class PointParams:
     min_gap: float = 3.0          # s que hay como poco entre dos saques: menos, es el mismo oído dos veces
     merge_offset: float = 0.15    # ver merge_repeated_serves
     max_fault_dur: float = 10.0   # ver merge_repeated_serves
-    max_wait: float = 16.0        # ver merge_repeated_serves
+    max_wait: float = 13.0        # ver merge_repeated_serves
 
 
 def _logit(p: np.ndarray, eps: float) -> np.ndarray:
@@ -212,13 +212,23 @@ def detect_points(t: np.ndarray, prob: np.ndarray, hf: pd.DataFrame, p_serve: np
     return out
 
 
-def missed(t: np.ndarray, prob: np.ndarray, pts: list[dict], least: float = 2.0, alone: float = 8.0) -> list[dict]:
-    """Ratos en los que parece que se juega y no hay ningún punto: suele ser que no se ha oído el saque. No se dan por
-    puntos, se preguntan. Si hay un punto a menos de `alone` s no se cuentan: es una falta de primer saque, o su final."""
+def missed(t: np.ndarray, prob: np.ndarray, pts: list[dict], ht: np.ndarray, p_serve: np.ndarray,
+           least: float = 2.0, alone: float = 8.0, clear: float = 0.35, second: float = 10.5) -> list[dict]:
+    """Ratos entre dos puntos en los que quizá falta otro. No se dan por puntos, se preguntan:
+    - parece que se juega: suele ser que no se ha oído el saque. Si hay un punto a menos de `alone` s no se cuenta: es
+      una falta de primer saque, o su final.
+    - se ha visto un saque (con `p_serve`) y no se juega: una doble falta, o un punto de un solo golpe. Si se vuelve a
+      sacar antes de `second` s era un primer saque fallado, y no falta nada."""
     out = []
     for a, b in zip(pts, pts[1:]):
+        lone = ht[(p_serve >= clear) & (ht > a["end"] + 3.0) & (ht < b["start"] - second)]
+        for k, s in enumerate(lone):
+            if k == 0 or s - lone[k - 1] > second:
+                out.append({"start": float(s - 0.15), "end": float(s + 4.0), "p_serve": float(p_serve[ht == s].max())})
         on = np.r_[False, (prob >= 0.5) & (t > a["end"]) & (t < b["start"]), False]
         for i, j in np.flatnonzero(np.diff(on.astype(int))).reshape(-1, 2):
             if (j - i) * (t[1] - t[0]) >= least and t[i] - a["end"] >= alone and b["start"] - t[j - 1] >= alone:
-                out.append({"start": float(t[i] - 2.0), "end": float(t[j - 1] + 2.5)})
-    return out
+                q = {"start": float(t[i] - 2.0), "end": float(t[j - 1] + 2.5)}
+                if not any(q["start"] < o["end"] and o["start"] < q["end"] for o in out):
+                    out.append(q)
+    return sorted(out, key=lambda q: q["start"])

@@ -175,7 +175,8 @@ def doubts(md: MatchDir) -> list[dict]:
     for k, p in ask.items():
         if k in answers or _in_match(match, p["start"]):
             out.append({"n": "?", "key": k, "start": p["start"], "end": p["end"], "maybe": True, "answer": answers.get(k),
-                        "why": ["parece que se juega y no he encontrado el saque: ¿me he dejado un punto?"]})
+                        "why": ["he visto un saque y nada más: ¿es un punto (doble falta, resto a la red…)?" if "p_serve" in p
+                                else "parece que se juega y no he encontrado el saque: ¿me he dejado un punto?"]})
     for k, r in loose:
         if _edited(r) and k not in ask:
             p = _loose_point(k, r)
