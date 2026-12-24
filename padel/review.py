@@ -27,6 +27,7 @@ NO_SERVE, NO_SERVE_MAX_S = 0.2, 10.0      # sin saque claro y corto (los largos 
 ADDED = "+"
 ADDED_LEN_S = 10.0        # duración inicial de un punto añadido a mano (luego se ajusta con «acaba aquí»)
 SAME = 0.6                # parte del punto que tiene que coincidir para que una respuesta de antes sea la suya
+NEAR_S = 2.0              # s que puede moverse el inicio de un «sigue el punto anterior» al volver a detectar
 
 
 def _num(x) -> float | None:
@@ -113,6 +114,8 @@ def assign(points: list[dict], review: dict) -> tuple[dict[str, tuple[str, dict]
         found = []
         for p in points:
             inter, iou = overlap(a, b, p["start"], p["end"])
+            if r.get("verdict") == "join" and abs(p["start"] - a) > NEAR_S:     # ahora ya sale entero: no se une a otro
+                continue
             if inter > SAME * (p["end"] - p["start"] if r.get("verdict") == "no" else min(b - a, p["end"] - p["start"])):
                 found.append((iou, key(p)))
         if not found:
@@ -128,7 +131,7 @@ def assign(points: list[dict], review: dict) -> tuple[dict[str, tuple[str, dict]
 
 
 def _edited(r: dict) -> bool:
-    return r.get("verdict") != "no" and any(r.get(f) not in (None, []) for f in ("start", "end", "splits"))
+    return r.get("verdict") not in ("no", "join") and any(r.get(f) not in (None, []) for f in ("start", "end", "splits"))
 
 
 def _loose_point(k: str, r: dict) -> dict:
@@ -169,7 +172,8 @@ def doubts(md: MatchDir) -> list[dict]:
         if a and not why:
             why.append("corregido a mano")
         if why:
-            out.append({"n": i + 1, "key": key(p), "start": p["start"], "end": p["end"], "why": why, "answer": a})
+            out.append({"n": i + 1, "key": key(p), "start": p["start"], "end": p["end"], "why": why, "answer": a,
+                        "blind": p.get("p_serve", 1) < BLIND})      # se enseña también lo de antes
     ask = {key(p): p for p in maybe(md)}
     answers = dict(loose)
     for k, p in ask.items():
@@ -229,6 +233,9 @@ def start_here(md: MatchDir, t: float) -> str:
         a, b = r.get("start", p["start"]), max(r.get("end", p["end"]), p["end"])
         if r.get("verdict") == "no" or not a + MIN_PIECE_S < t < b - MIN_PIECE_S:
             continue
+        if r.get("verdict") == "join":          # no era parte del anterior: empieza aquí
+            put(md, key(p), {"verdict": "ok", "start": t})
+            return key(p)
         if "end" in r and t >= r["end"]:        # después del final marcado: ese final pasa a ser de en medio
             r["ends"] = sorted(r.get("ends", []) + [r.pop("end")])
         r.update(verdict="ok", splits=sorted({*r.get("splits", []), t}))
@@ -275,12 +282,15 @@ def apply(md: MatchDir) -> list[tuple[float, float]]:
     """Tramos finales de los puntos: lo detectado con las respuestas del usuario aplicadas."""
     review, points, match = load(md), detected(md), md.match
     ans, loose = assign(points, review)
-    auto, hand = [], []                 # tal como se detectaron | tocados por el usuario
+    auto, hand, tail = [], [], []       # tal como se detectaron | tocados por el usuario | «sigue el punto anterior»
     for p in points:
         r = ans.get(key(p), (None, {}))[1]
         if r.get("verdict") == "no" or not _in_match(match, r.get("start", p["start"])):
             continue
-        (hand if _edited(r) else auto).extend(_pieces(p, r))
+        if r.get("verdict") == "join":
+            tail.append((p["start"], p["end"]))
+        else:
+            (hand if _edited(r) else auto).extend(_pieces(p, r))
     hand += [s for k, r in loose if _edited(r) and _in_match(match, r.get("start", float(k)))
              for s in _pieces(_loose_point(k, r), r)]
     # un «sí, es un punto» que al volver a detectar se ha quedado sin nada encima: el usuario lo vio, así que está
@@ -308,4 +318,11 @@ def apply(md: MatchDir) -> list[tuple[float, float]]:
             else:
                 rest += [(x, y) for x, y in ((c, a), (b, d)) if y - x >= SHORT_S]
         auto = rest
-    return sorted({*auto, *hand})
+    out = sorted({*auto, *hand})
+    for a, b in sorted(tail):           # el anterior se alarga hasta aquí; si no hay ninguno, es un punto suelto
+        i = max((i for i, (c, _) in enumerate(out) if c < a), default=None)
+        if i is None:
+            out.insert(0, (a, b))
+        else:
+            out[i] = (out[i][0], max(out[i][1], b))
+    return out

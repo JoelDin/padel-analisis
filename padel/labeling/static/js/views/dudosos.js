@@ -15,7 +15,7 @@ function pieces(d) {
   const a = d.answer || {}, [s, e] = span(d), ends = [...(a.ends || [])].sort(num), cuts = [s, ...(a.splits || []).filter(x => x > s && x < e).sort(num), e];
   return cuts.slice(0, -1).map((c, i) => [c, ends.find(x => x > c && x < cuts[i + 1]) ?? cuts[i + 1]]);
 }
-const tag = a => !a ? '' : a.verdict === 'no' ? html`<span class="tag no">no es punto</span>` : a.splits?.length ? html`<span class="tag ed">${a.splits.length + 1} puntos</span>` : a.start !== undefined || a.end !== undefined ? html`<span class="tag ed">ajustado</span>` : html`<span class="tag ok">es punto</span>`;
+const tag = a => !a ? '' : a.verdict === 'join' ? html`<span class="tag ed">sigue el anterior</span>` : a.verdict === 'no' ? html`<span class="tag no">no es punto</span>` : a.splits?.length ? html`<span class="tag ed">${a.splits.length + 1} puntos</span>` : a.start !== undefined || a.end !== undefined ? html`<span class="tag ed">ajustado</span>` : html`<span class="tag ok">es punto</span>`;
 
 function list() {
   const left = L.filter(d => !d.answer).length, vis = L.map((d, i) => [d, i]).filter(([d, i]) => !only || !d.answer || i === di);
@@ -36,13 +36,13 @@ function bars() {
   zoom.addGrip(e, 'e', 'Arrastra: aquí acaba', () => [Math.max(s, ...inner) + 1, z1], t => player.seek(t), t => answer(a => ({ ...a, verdict: 'ok', end: t }), false));
 }
 function info() {
-  const d = cur(), a = d.answer, bits = a ? [a.verdict === 'no' ? 'no es un punto' : 'es un punto', a.start !== undefined && `empieza en ${clock1(a.start)}`, a.end !== undefined && `acaba en ${clock1(a.end)}`, a.splits?.length && `partido en ${a.splits.map(clock1).join(' y ')}`, a.ends?.length && `tiempo muerto desde ${a.ends.map(clock1).join(' y ')}`].filter(Boolean) : [];
+  const d = cur(), a = d.answer, bits = a ? [a.verdict === 'join' ? 'es la continuación del punto anterior' : a.verdict === 'no' ? 'no es un punto' : 'es un punto', a.start !== undefined && `empieza en ${clock1(a.start)}`, a.end !== undefined && `acaba en ${clock1(a.end)}`, a.splits?.length && `partido en ${a.splits.map(clock1).join(' y ')}`, a.ends?.length && `tiempo muerto desde ${a.ends.map(clock1).join(' y ')}`].filter(Boolean) : [];
   put($('#why', root), html`<h3>${d.added ? 'Punto añadido a mano' : d.maybe ? '¿Falta un punto?' : `Punto ${d.n}`} <span class="muted num" style="font-weight:400">${clock(d.start)} a ${clock(d.end)}</span></h3>${d.why.map(w => html`<p>${w[0].toUpperCase() + w.slice(1)}</p>`)}`);
   put($('#ans', root), a ? html`<b>Tu respuesta:</b> ${bits.join(', ')}` : html`<span class="muted">Sin responder</span>`);
-  $('#ok', root).classList.toggle('on', a?.verdict === 'ok'); $('#no', root).classList.toggle('on', a?.verdict === 'no'); $('#clear', root).disabled = !a; $('#undo', root).disabled = !undo.length;
+  $('#ok', root).classList.toggle('on', a?.verdict === 'ok'); $('#no', root).classList.toggle('on', a?.verdict === 'no'); $('#jo', root).classList.toggle('on', a?.verdict === 'join'); $('#jo', root).disabled = !!(d.added || d.maybe); $('#clear', root).disabled = !a; $('#undo', root).disabled = !undo.length;
 }
 function show(go) { const d = cur(); if (!d) return; info(); bars(); if (go) replay(); }
-const replay = () => { const d = cur(); if (d) { const [s, e] = span(d); player.range(Math.min(s, d.start) - 1.5, Math.max(e, d.end) + 1.5); } };
+const replay = () => { const d = cur(); if (d) { const [s, e] = span(d); player.range(Math.max(0, Math.min(s, d.start) - (d.blind ? 8 : 1.5)), Math.max(e, d.end) + 1.5); } };
 const timeline = async () => { const mine = root; try { const r = await get('/timeline'); if (root === mine && root) { DTL = r; bars(); } } catch { /* la barra se queda como estaba */ } };
 
 // Guarda antes de avanzar: si falla, se ve y la respuesta no se da por buena.
@@ -107,21 +107,22 @@ function layout() {
   put(root, html`<div class="vlay"><div class="vmain"><div id="slot"></div><div class="tl zoom" id="zoom"></div><div class="tlrow num"><span id="z0"></span><span><span class="sw" style="background:var(--now)"></span>Este punto <span class="sw" style="background:var(--point);margin-left:12px"></span>Otros puntos. Arrastra los tiradores para ajustar</span><span id="z1"></span></div><div class="tl mini" id="tl"></div></div>
     <div class="vside"><div class="pad"><div class="vhead"><h1>Puntos dudosos</h1><span class="pill num" id="prog"></span></div><div id="why"></div>
       <div class="acts">${B('ok', 'check', 'Es un punto', 'S', 'tall yes')}${B('no', 'x', 'No es un punto', 'X', 'tall no')}
-        ${B('st', 'flag', 'Empieza aquí', 'I')}${B('en', 'stop', 'Acaba aquí', 'F')}${B('sp', 'cut', 'Partir aquí en dos', 'D')}${B('ad', 'plus', 'Empieza otro punto', 'N', '', 'En el saque: si estaba junto con otro los separa; si no se había detectado, lo añade')}</div>
+        ${B('st', 'flag', 'Empieza aquí', 'I')}${B('en', 'stop', 'Acaba aquí', 'F')}${B('sp', 'cut', 'Partir aquí en dos', 'D')}${B('jo', 'back', 'Sigue el anterior', 'J', '', 'El rally no había terminado: se une al punto de antes')}${B('ad', 'plus', 'Empieza otro punto', 'N', '', 'En el saque: si estaba junto con otro los separa; si no se había detectado, lo añade')}</div>
       <p id="ans" class="small"></p><div class="row"><button class="btn sm" id="re" title="Volver a ver (R)">${icon('redo')}Repetir</button><button class="btn sm" id="undo" title="Deshacer (Z)">${icon('undo')}Deshacer</button><button class="btn sm ghost" id="clear">Borrar</button></div>
       <label class="switch small"><input type="checkbox" id="only" ${only ? html`checked` : ''}><i></i>Ver solo los que faltan</label></div><div class="vlist" id="dlist"></div></div></div>`);
   player.mount($('#slot', root), videoOpts({ fps: DTL?.fps }));
   tl = new Timeline($('#tl', root), { onSeek: t => player.seek(t), label: 'Partido entero' }); zoom = new Timeline($('#zoom', root), { onSeek: t => player.seek(t), label: 'El punto que revisas' });
   player.on(t => { tl.cursor(t); zoom.cursor(t); });
   const on = (id, f) => { $('#' + id, root).onclick = () => f === replay ? f() : q(f); };
-  on('ok', yes); on('no', nope); on('sp', split); on('st', start); on('en', end); on('ad', add); on('re', replay); on('undo', back); on('clear', clear);
+  on('ok', yes); on('no', nope); on('jo', join); on('sp', split); on('st', start); on('en', end); on('ad', add); on('re', replay); on('undo', back); on('clear', clear);
   $('#only', root).onchange = e => { only = e.target.checked; list(); };
   list(); show(true);
 }
 const yes = () => answer(a => ({ ...a, verdict: 'ok' }), true), nope = () => answer(a => ({ ...a, verdict: 'no' }), true);
+const join = () => cur()?.added || cur()?.maybe ? undefined : answer(() => ({ verdict: 'join' }), true);
 export default {
   id: 'dudosos',
-  shortcuts: [['S', 'Es un punto (y pasa al siguiente)'], ['X', 'No es un punto (y pasa al siguiente)'], ['I', 'El punto empieza aquí'], ['F', 'El punto acaba aquí'], ['D', 'Partir en dos puntos aquí'], ['N', 'Aquí empieza otro punto'], ['R', 'Volver a verlo'], ['Z', 'Deshacer lo último'], ['↑ ↓', 'Punto anterior o siguiente'], ...PLAY_KEYS],
+  shortcuts: [['S', 'Es un punto (y pasa al siguiente)'], ['X', 'No es un punto (y pasa al siguiente)'], ['J', 'Es la continuación del punto anterior (y pasa al siguiente)'], ['I', 'El punto empieza aquí'], ['F', 'El punto acaba aquí'], ['D', 'Partir en dos puntos aquí'], ['N', 'Aquí empieza otro punto'], ['R', 'Volver a verlo'], ['Z', 'Deshacer lo último'], ['↑ ↓', 'Punto anterior o siguiente'], ...PLAY_KEYS],
   async enter(el, { arg, alive }) {
     if (!ctx.status.has.points) { root = null; put(el, waitPoints('Aún no hay puntos que revisar')); return; }
     const [d, t] = await Promise.all([get('/doubts'), get('/timeline')]); if (!alive()) return;
@@ -133,7 +134,7 @@ export default {
   out() { root = null; },
   onStatus(st, prev) { if (prev && (prev.has.points !== st.has.points || prev.steps.puntos.t !== st.steps.puntos.t || prev.has.proxy !== st.has.proxy || prev.steps.ingest.state !== st.steps.ingest.state)) ctx.reload(); },
   keys(e) {
-    if (!root || !$('.vlay', root)) return false; const f = { s: yes, x: nope, d: split, i: start, f: end, r: replay, n: add, z: back }[e.key.toLowerCase()];
+    if (!root || !$('.vlay', root)) return false; const f = { s: yes, x: nope, j: join, d: split, i: start, f: end, r: replay, n: add, z: back }[e.key.toLowerCase()];
     if (f) { if (!e.repeat) f === replay ? f() : q(f); } else if (e.key === 'ArrowDown') q(() => move(1)); else if (e.key === 'ArrowUp') q(() => move(-1)); else return player.keys(e);
     return true;
   },

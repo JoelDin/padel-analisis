@@ -61,7 +61,7 @@ def from_review(md: MatchDir) -> Labels | None:
     out = Labels("revisiones")
     for k, r in review.load(md).items():
         r = review._clean(k, r)
-        if r is None:
+        if r is None or r.get("verdict") == "join":     # medio punto: ni empieza ahí ni se sabe dónde empezó
             continue
         if r.get("added"):
             if "start" not in r or "end" not in r:

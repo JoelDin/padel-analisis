@@ -93,7 +93,7 @@ El resumen de cada partido dice siempre qué toca ahora.
 
 Los puntos se han medido con cuatro partidos en dos pistas (uno etiquetado entero y trozos de los otros tres),
 analizando cada uno con lo aprendido solo de los demás: es lo que pasa al meter un vídeo nuevo. En la pista más
-ruidosa, donde se oye la de al lado, acierta menos (81 % del todo bien) que en la tranquila (93 %). Los
+ruidosa, donde se oye la de al lado, acierta menos (81 % del todo bien) que en la tranquila (94 %). Los
 ajustes finos se eligieron con estos mismos partidos, así que en uno nuevo puede salir algo peor. Lo que
 corriges al revisar se usa para aprender, así que los siguientes partidos salen mejor.
 

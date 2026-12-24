@@ -534,6 +534,29 @@ def test_se_pregunta_por_los_puntos_poco_seguros(data):
     assert [d["start"] for d in review.doubts(md)] == [30.0, 50.0, 60.0]
 
 
+def test_medio_rally_se_une_al_punto_anterior(data):
+    from padel import review
+    from padel.events import labels
+
+    md = full()
+    write(md / "review.json", {})
+    pts = [{"start": a, "end": b, "p_serve": s, "p_ok": .9} for a, b, s in ((10.0, 20.0, .9), (27.0, 35.0, .01), (38.0, 44.0, .01), (60.0, 70.0, .9))]
+    write(md / "points.json", {"points": pts})
+    m = md.match
+    m.set_times, m.non_scoring = [], []
+    md.save_match(m)
+    review.put(md, "27.00", {"verdict": "join"})
+    assert [d["blind"] for d in review.doubts(md)] == [True, True]
+    assert review.apply(md) == [(10.0, 35.0), (38.0, 44.0), (60.0, 70.0)] and labels.from_review(md) is None
+    review.put(md, "38.00", {"verdict": "join"})
+    assert review.apply(md) == [(10.0, 44.0), (60.0, 70.0)]
+    write(md / "points.json", {"points": [{**pts[0], "end": 36.0}, *pts[2:]]})       # al volver a detectar ya sale entero
+    assert review.apply(md) == [(10.0, 44.0), (60.0, 70.0)]
+    write(md / "points.json", {"points": [pts[1], pts[3]]})                          # no hay ninguno antes
+    assert review.apply(md) == [(27.0, 35.0), (60.0, 70.0)]
+    assert review.start_here(md, 29.0) == "27.00" and review.apply(md)[0] == (29.0, 35.0)
+
+
 def test_un_punto_que_quiza_falta_solo_cuenta_si_se_dice_que_si(data):
     from padel import review
     from padel.events import labels
