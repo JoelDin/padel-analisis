@@ -84,7 +84,7 @@ El resumen de cada partido dice siempre qué toca ahora.
 
 | Parte | Resultado medido |
 |---|---|
-| **Encontrar los puntos** | 248 de 261 (95 %) en partidos que no había visto, con 13 de más |
+| **Encontrar los puntos** | 248 de 261 (95 %) en partidos que no había visto, con 11 de más |
 | **Dónde empieza y acaba cada uno** | En el 86 % de los puntos está todo en su sitio: el inicio a menos de 1,5 s y el final a menos de 3 s |
 | **Saber de cuáles dudar** | Pregunta por 1 de cada 10 puntos en el partido más claro y por 1 de cada 3 en los más difíciles; de los demás, 9 de cada 10 están bien del todo |
 | **Reconocer la pista** | De 27 cámaras probadas, 13 solas y bien. En el resto no se lo inventa: pide marcarla |

@@ -102,6 +102,7 @@ class PointParams:
     longest: float = 110.0        # s que puede durar un punto
     pre: float = 0.15             # el inicio, justo antes del golpe de saque
     post: float = 1.0             # el final, tras el último golpe
+    min_gap: float = 3.0          # s que hay como poco entre dos saques: menos, es el mismo oído dos veces
     merge_offset: float = 0.15    # ver merge_repeated_serves
     max_fault_dur: float = 10.0   # ver merge_repeated_serves
     max_wait: float = 16.0        # ver merge_repeated_serves
@@ -169,10 +170,21 @@ class Certainty:
         return float(np.exp(min(total - self.before[-1], 0.0)))
 
 
+def glue(pairs: list[tuple[int, int]], ht: np.ndarray, p_serve: np.ndarray, min_gap: float) -> list[tuple[int, int]]:
+    """Junta los puntos cuyo saque va pegado al del anterior (el golpe y su eco, o el bote de antes de sacar)."""
+    out: list[tuple[int, int]] = []
+    for i, j in pairs:
+        if out and ht[i] - ht[out[-1][0]] < min_gap:
+            k = out.pop()[0]
+            i = i if p_serve[i] > p_serve[k] else k
+        out.append((i, j))
+    return out
+
+
 def detect_points(t: np.ndarray, prob: np.ndarray, hf: pd.DataFrame, p_serve: np.ndarray, players: pd.DataFrame,
                   p: PointParams = PointParams()) -> list[dict]:
     ht = hf.t.to_numpy()
-    pairs = decode(t, prob, ht, p_serve, p)
+    pairs = glue(decode(t, prob, ht, p_serve, p), ht, p_serve, p.min_gap)
     # sin pisar el saque siguiente
     ends = [min(ht[j] + p.post, ht[k] - p.pre) for (_, j), (k, _) in zip(pairs, pairs[1:])] + [ht[j] + p.post for _, j in pairs[-1:]]
     out = merge_repeated_serves([(float(ht[i] - p.pre), float(e)) for (i, _), e in zip(pairs, ends)], players,

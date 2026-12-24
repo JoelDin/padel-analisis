@@ -13,7 +13,7 @@ from padel.config import Match, MatchDir
 from padel.events import ends, model, winner
 from padel.events.features import grid, grid_features, player_frames
 from padel.events.labels import from_review
-from padel.events.points import Certainty, decode, detect_points, hit_features, noisy
+from padel.events.points import Certainty, decode, detect_points, glue, hit_features, noisy
 from padel.events.serve import merge_repeated_serves
 from padel.perception import audio_hits, ball, ball_track, identity, players
 from padel.perception.tables import HIT_COLS, PLAYER_COLS, empty, read_hits, read_players, write_parquet
@@ -303,6 +303,13 @@ def test_el_reparto_de_puntos():
     prob = np.where(((t >= 5) & (t <= 9)) | ((t >= 11) & (t <= 14)) | ((t >= 40) & (t <= 43)), 0.95, 0.05)
     assert decode(t, prob, ht, serve) == [(0, 3), (4, 6), (8, 10)]
     assert decode(t, np.zeros(len(t)), ht, np.zeros(len(ht))) == []
+
+
+def test_un_saque_oido_dos_veces_es_un_solo_punto():
+    ht = np.array([5.0, 5.5, 7.0, 9.0, 20.0, 24.0])
+    serve = np.array([.1, .8, 0, 0, .9, .9])
+    assert glue([(0, 0), (1, 3), (4, 4), (5, 5)], ht, serve, 3.0) == [(1, 3), (4, 4), (5, 5)]      # empieza en el más claro
+    assert glue([(0, 0), (1, 3)], ht, serve[::-1], 3.0) == [(0, 3)] and glue([], ht, serve, 3.0) == []
 
 
 def test_lo_seguro_que_es_un_punto():
