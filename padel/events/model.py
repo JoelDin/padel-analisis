@@ -262,7 +262,7 @@ def fix_ends(target: MatchData, pred: Prediction, pts: list[dict]) -> list[dict]
     out = []
     for (a, b), m in sorted(pred.ends, key=lambda e: e[0]):
         out += m.adjust([p for p in pts if a <= p["start"] < b], t, X)
-    return sorted(out, key=lambda p: p["start"])
+    return ends.lengthen(sorted(out, key=lambda p: p["start"]))
 
 
 def detect(video_id: str, params: PointParams = PointParams()) -> list[dict]:

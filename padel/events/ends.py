@@ -21,6 +21,7 @@ from padel.events.features import window_means
 HIT_MIN_Z = 5
 AFTER_S = 10.0          # golpes de después de cada punto que se usan como ejemplo de «ya no es del punto»
 SLACK = 0.1             # margen de la etiqueta de fin al decir si un golpe es del punto
+SHORTEST = 2.0          # s que dura como poco un punto: el más corto de los 307 etiquetados, un saque sin respuesta, dura 1,8
 MAX_TAIL = 2.5          # s que puede durar el punto después del último golpe
 MIN_INSIDE = 0.35       # P de que el golpe sea del punto; por debajo de 0,5 porque cortar juego es peor que dejar de más
 PROB_OFFSETS = (-2, -1, -0.5, 0, 0.5, 1, 1.5, 2, 3, 4)
@@ -120,3 +121,14 @@ class EndModel:
             k += len(c)
             out.append(p)
         return out
+
+
+def lengthen(points: list[dict]) -> list[dict]:
+    """Que ningún punto (contando desde su saque bueno) se quede en nada, sin pisar el siguiente."""
+    out = []
+    for p, q in zip(points, [*points[1:], None]):
+        least = max(p["start"], p.get("own_start", p["start"])) + SHORTEST
+        if q is not None:
+            least = min(least, q["start"])
+        out.append({**p, "end": max(p["end"], least)})
+    return out

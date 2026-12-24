@@ -84,7 +84,7 @@ El resumen de cada partido dice siempre qué toca ahora.
 
 | Parte | Resultado medido |
 |---|---|
-| **Encontrar los puntos** | 337 de 343 (98 %) en partidos que no había visto, con 7 de más |
+| **Encontrar los puntos** | 338 de 343 (98 %) en partidos que no había visto, con 6 de más |
 | **Dónde empieza y acaba cada uno** | En el 93 % de los puntos está todo en su sitio: el inicio a menos de 1,5 s y el final a menos de 3 s |
 | **Saber de cuáles dudar** | Pregunta por 1 de cada 10 puntos en el partido más claro y por 1 de cada 3 en los más difíciles; de los que pregunta, 1 de cada 6 tiene algo que corregir; de los demás, el 95 % está bien del todo. También pregunta si ve jugar un rato, o un saque suelto, y no ha encontrado el punto |
 | **Reconocer la pista** | De 27 cámaras probadas, 13 solas y bien; en el resto no se lo inventa: pide marcarla (pasa sobre todo a contraluz, cuando la cinta de la red no se distingue del fondo). Después se añadió el gran angular: de dos cámaras así, una encaja clavada y en la otra hay hasta 1 m de error cerca de la cámara |

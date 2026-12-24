@@ -466,6 +466,12 @@ def test_el_final_solo_se_acorta():
     assert [p["start"] for p in out] == [0.0, 20.0, 40.0]
 
 
+def test_ningun_punto_se_queda_en_nada():
+    pts = [{"start": 0.0, "end": 0.4}, {"start": 10.0, "own_start": 17.0, "end": 17.3}, {"start": 18.2, "end": 30.0}]
+    assert [p["end"] for p in ends.lengthen(pts)] == [2.0, 18.2, 30.0]      # el segundo no pisa el tercero
+    assert ends.lengthen([]) == []
+
+
 # ── quién gana el punto ─────────────────────────────────────────────
 def answered(md, n, seed=0):
     rng = np.random.default_rng(seed)
