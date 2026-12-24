@@ -1,13 +1,17 @@
-"""Entrenamiento y predicción de la detección de puntos con todos los vídeos etiquetados.
+"""Entrenamiento y predicción de la detección de puntos.
 
-Se entrenan tres modelos (en juego cada 0,5 s, golpe de saque y dónde acaba el punto) con los tramos
-etiquetados de todos los partidos. Si el vídeo a analizar también tiene etiquetas, su parte etiquetada se
-predice con validación cruzada por mitades (nunca con un modelo que haya visto esas mismas etiquetas).
+Se entrenan tres modelos (en juego cada 0,5 s, golpe de saque y dónde acaba el punto) con todo lo que se sabe: los
+ejemplos que vienen con el programa (entrenamiento.npz, hecho con scripts/exportar_entrenamiento.py), los partidos
+etiquetados de data/ y lo que el usuario ha contestado al revisar puntos dudosos, también en el propio partido. Así,
+cuanto más se corrige, mejor sale lo siguiente que se graba en la misma pista.
 
-Si en data/ no hay ningún partido etiquetado (instalación nueva, o se ha quitado) se usa el entrenamiento que
-viene con el programa (entrenamiento.npz, hecho con scripts/exportar_entrenamiento.py).
+Cada partido se usa también con golpes de más mezclados (`points.noisy`), como si se oyera la pista de al lado.
+
+Si el vídeo a analizar está etiquetado entero, su parte etiquetada se predice con validación cruzada por mitades
+(nunca con un modelo que haya visto esas mismas etiquetas), para que lo que sale sirva para medir.
 """
 
+import hashlib
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,12 +21,15 @@ import pandas as pd
 from sklearn.ensemble import HistGradientBoostingClassifier
 
 from padel.config import MatchDir
-from padel.events import ends
-from padel.events.features import audio_features, grid, labels_on_grid, player_features, player_frames
-from padel.events.points import PointParams, detect_points, hit_features, serve_targets
+from padel.events import ends, labels
+from padel.events.features import grid, grid_features, labels_on_grid, player_frames
+from padel.events.labels import Labels
+from padel.events.points import PointParams, detect_points, heard, hit_features, noisy, serve_targets
 from padel.perception.tables import read_hits, read_players
 
 BUNDLED = Path(__file__).with_name("entrenamiento.npz")
+NOISE = ((0.35, 0.8), (0.7, 0.8), (1.0, 1.0))       # (parte de los golpes que se repiten fuera de sitio, volumen)
+SEEDS = 2                                            # modelos que se promedian
 
 
 @dataclass
@@ -33,30 +40,39 @@ class MatchData:
     hits: pd.DataFrame
     hf: pd.DataFrame
     players: pd.DataFrame
-    labeled: tuple[float, float] | None    # tramo etiquetado (s)
-    y: np.ndarray | None = None
-    ys: np.ndarray | None = None
-    pf: pd.DataFrame | None = None
-    rallies: list[tuple[float, float]] = field(default_factory=list)
+    pf: pd.DataFrame
+    labels: list[Labels] = field(default_factory=list)
+
+    @property
+    def full(self) -> Labels | None:
+        """Las etiquetas del partido entero, si las tiene."""
+        return next((x for x in self.labels if x.kind == "puntos"), None)
 
 
 @dataclass
 class Train:
-    """Ejemplos de un partido (o de media parte) para entrenar los tres modelos."""
+    """Ejemplos de un partido (o de un trozo) para entrenar los tres modelos."""
     X: pd.DataFrame
     y: np.ndarray
     H: pd.DataFrame
     ys: np.ndarray
-    rng: tuple[float, float] = (0.0, 0.0)
-    data: MatchData | None = None          # de dónde sale (los del fichero ya traen los del final hechos)
+    key: str = ""                          # de qué partido y de qué etiquetas sale (sin decir cuál es)
+    digest: str = ""                       # para saber si esas etiquetas han cambiado
     end_rows: ends.Rows | None = None
+    data: MatchData | None = None          # de dónde sale (los del fichero ya traen los del final hechos)
+    labels: Labels | None = None
+    rng: tuple[float, float] = (-np.inf, np.inf)
 
 
 @dataclass
 class Models:
-    instant: HistGradientBoostingClassifier
-    serve: HistGradientBoostingClassifier
+    instant: list[HistGradientBoostingClassifier]
+    serve: list[HistGradientBoostingClassifier]
     end: ends.EndModel
+
+
+def key(video_id: str, kind: str) -> str:
+    return hashlib.sha1(f"{video_id}/{kind}".encode()).hexdigest()[:12]
 
 
 def load(md: MatchDir) -> MatchData:
@@ -67,96 +83,144 @@ def load(md: MatchDir) -> MatchData:
     if not len(players):
         raise ValueError("no se ha visto a ningún jugador en el vídeo: revisa la pista y vuelve a detectarlos")
     t1 = min(meta["duration"], float(players.t.max()))
-    t = grid(t1)
-    pf = player_frames(players)
-    X = pd.concat([audio_features(t, hits), player_features(t, pf)], axis=1)
-    hf = hit_features(hits, players, pf)
-    hf = hf[hf.t < t1].reset_index(drop=True)
-    d = MatchData(md, t, X, hits, hf, players, None, pf=pf)
-    if (md / "labels.json").exists():
-        m = md.match
-        R = [r for r in json.loads((md / "labels.json").read_text())["rallies"] if r["start"] >= m.start_time]
-        if R:
-            d.labeled = (m.start_time - 2.0, max(r["end"] for r in R) + 5.0)
-            d.rallies = [(r["start"], r["end"]) for r in R]
-            d.y = labels_on_grid(t, d.rallies)
-            d.ys = serve_targets(R, hf)
+    hits = heard(hits)
+    hits = hits[hits.t < t1].reset_index(drop=True)
+    t, pf = grid(t1), player_frames(players)
+    d = MatchData(md, t, grid_features(t, hits, pf), hits, hit_features(hits, players, pf), players, pf)
+    d.labels = labels.of(md)
     return d
 
 
-def _instant_clf():
-    return HistGradientBoostingClassifier(max_iter=300, learning_rate=0.05, max_leaf_nodes=15)
-
-
-def _serve_clf():
-    return HistGradientBoostingClassifier(max_iter=200, learning_rate=0.05, max_leaf_nodes=8, min_samples_leaf=10)
+def _clf(leaves: int, rounds: int, seed: int) -> HistGradientBoostingClassifier:
+    return HistGradientBoostingClassifier(max_iter=rounds, learning_rate=0.05, max_leaf_nodes=leaves, min_samples_leaf=15,
+                                          l2_regularization=1.0, max_features=0.4, random_state=seed)
 
 
 def _in(x: np.ndarray, rng: tuple[float, float]) -> np.ndarray:
     return (x >= rng[0]) & (x < rng[1])
 
 
-def _examples(d: MatchData, rng: tuple[float, float]) -> Train:
-    mi, mh = _in(d.t, rng), _in(d.hf.t.to_numpy(), rng)
-    return Train(d.X[mi], d.y[mi], d.hf.drop(columns="t")[mh], d.ys[mh], rng, d)
+def examples(d: MatchData, lab: Labels, rng: tuple[float, float] = (-np.inf, np.inf), noise: bool = True) -> Train:
+    """Lo etiquetado entre los segundos `rng`, tal cual y con ruido de otras pistas."""
+    ht = d.hf.t.to_numpy()
+    y, ys = labels_on_grid(d.t, [(r["start"], r["end"]) for r in lab.rallies]), serve_targets(lab.sure_starts(), d.hf)
+    mt = lab.known(d.t) & _in(d.t, rng)
+    X, Y, H, YS = [], [], [], []
+    for seed, (keep, loud) in enumerate(((0.0, 1.0), *(NOISE if noise else ()))):
+        if keep:
+            h = noisy(d.hits, seed, keep, loud)
+            orig = h.orig.to_numpy()
+            x, hf = grid_features(d.t, h, d.pf), hit_features(h, d.players, d.pf)
+            s = np.where(orig >= 0, ys[orig], False)
+        else:
+            x, hf, s = d.X, d.hf, ys
+        t = hf.t.to_numpy()
+        mh = lab.known(t) & _in(t, rng)
+        X.append(x[mt]); Y.append(y[mt]); H.append(hf.drop(columns="t")[mh]); YS.append(s[mh])   # noqa: E702
+    return Train(pd.concat(X), np.concatenate(Y), pd.concat(H), np.concatenate(YS), key(d.md.id, lab.kind), lab.digest(),
+                 data=d, labels=lab, rng=rng)
 
 
-def _fit_instant(train: list[Train]) -> HistGradientBoostingClassifier:
-    return _instant_clf().fit(pd.concat([t.X for t in train]), np.concatenate([t.y for t in train]))
+def _learnable(train: list[Train]) -> bool:
+    return bool(train) and all(len(np.unique(np.concatenate([getattr(t, c) for t in train]))) == 2 for c in ("y", "ys"))
+
+
+def _fit_instant(train: list[Train], seeds: int = SEEDS) -> list[HistGradientBoostingClassifier]:
+    X, y = pd.concat([t.X for t in train]), np.concatenate([t.y for t in train])
+    return [_clf(12, 250, s).fit(X, y) for s in range(seeds)]
+
+
+def _mean(models: list, X: pd.DataFrame) -> np.ndarray:
+    return np.mean([m.predict_proba(X)[:, 1] for m in models], axis=0) if len(X) else np.zeros(0)
 
 
 def end_rows(train: list[Train], blocks: int = 3) -> list[ends.Rows]:
-    """Ejemplos de finales. Usan P(en juego), que para estos mismos puntos se calcula sin haberlos visto (por
-    bloques): si no, saldría demasiado buena y el modelo se fiaría de ella más de la cuenta."""
+    """Ejemplos de finales. Usan P(en juego), que para estos mismos puntos se calcula sin haberlos visto (con los demás
+    partidos o, si no hay, por bloques): si no, saldría demasiado buena y el modelo se fiaría de ella de más."""
     out = [t.end_rows for t in train if t.end_rows is not None]
-    for i, tr in enumerate(train):
+    for tr in train:
         if tr.end_rows is not None:
             continue
         d, prob = tr.data, np.zeros(len(tr.data.t))
-        edges = np.linspace(*tr.rng, blocks + 1)
-        for a, b in zip(edges[:-1], edges[1:]):
-            rest = [_examples(d, r) for r in ((tr.rng[0], a), (b, tr.rng[1])) if r[1] > r[0]]
-            rest = [r for r in [*train[:i], *rest, *train[i + 1:]] if len(r.y)]
-            m = _in(d.t, (a, b))
-            if m.any() and len(np.unique(np.concatenate([r.y for r in rest]))) == 2:
-                prob[m] = _fit_instant(rest).predict_proba(d.X[m])[:, 1]
+        rest = [t for t in train if t.key != tr.key and (t.data is None or t.data.md.id != d.md.id)]
+        if _learnable(rest):
+            prob = _mean(_fit_instant(rest, 1), d.X)
+        else:
+            m = tr.labels.known(d.t) & _in(d.t, tr.rng)
+            edges = np.linspace(d.t[m].min(), d.t[m].max() + 1, blocks + 1) if m.any() else []
+            for a, b in zip(edges[:-1], edges[1:]):
+                part = [examples(d, tr.labels, r, noise=False) for r in ((tr.rng[0], a), (b, tr.rng[1])) if r[1] > r[0]]
+                if _learnable(part):
+                    i = _in(d.t, (a, b))
+                    prob[i] = _mean(_fit_instant(part, 1), d.X[i])
         t, X = ends.features(d.hits, d.pf, d.t, prob)
-        out.append(ends.training_rows(t, X, d.rallies, tr.rng))
+        # aquí sí valen los golpes junto a un final sin confirmar: esos puntos ya se saltan enteros
+        inside = np.any([(t >= a) & (t <= b) for a, b in tr.labels.spans], axis=0) & _in(t, tr.rng)
+        out.append(ends.training_rows(t, X, tr.labels.rallies, inside))
     return out
 
 
 def fit(train: list[Train]) -> Models:
-    serve = _serve_clf().fit(pd.concat([t.H for t in train]), np.concatenate([t.ys for t in train]))
-    return Models(_fit_instant(train), serve, ends.EndModel(end_rows(train)))
+    H, ys = pd.concat([t.H for t in train]), np.concatenate([t.ys for t in train])
+    return Models(_fit_instant(train), [_clf(8, 200, s).fit(H, ys) for s in range(SEEDS)], ends.EndModel(end_rows(train)))
 
 
-def save_bundled(path: Path = BUNDLED) -> int:
-    """Guarda los ejemplos de todos los partidos etiquetados para que el programa funcione sin ellos."""
-    train = [_examples(d, d.labeled) for d in map(load, _labelled()) if d.labeled]
-    if not train:
+# ── ejemplos que vienen con el programa ─────────────────────────────
+def save_bundled(path: Path = BUNDLED, extra: list[tuple[str, Labels]] = ()) -> int:
+    """Guarda los ejemplos de todos los partidos etiquetados para que el programa funcione sin ellos. `extra`:
+    etiquetas que no están en data/ (id del partido, etiquetas). Solo lleva números, ni nombres ni fechas."""
+    data = {md.id: load(md) for md in _labelled(also={i for i, _ in extra})}
+    for i, lab in extra:
+        lab.kind = "extra"
+        data[i].labels.append(lab)
+    train = [examples(d, lab) for d in data.values() for lab in d.labels]
+    if not _learnable(train):
         raise ValueError("no hay ningún partido etiquetado")
-    rows = end_rows(train)
-    tables = {"X": pd.concat([t.X for t in train]), "H": pd.concat([t.H for t in train]),
-              "E": pd.concat([r.X for r in rows]), "L": pd.concat([r.X_last for r in rows])}
-    arrays = {k: v.to_numpy(np.float64) for k, v in tables.items()}
-    arrays |= {f"{k}_cols": np.array(v.columns, dtype=str) for k, v in tables.items()}
+    for t, r in zip(train, end_rows(train)):
+        t.end_rows = r
+    tables = {"X": [t.X for t in train], "H": [t.H for t in train], "E": [t.end_rows.X for t in train], "L": [t.end_rows.X_last for t in train]}
+    arrays = {"keys": np.array([t.key for t in train]), "digests": np.array([t.digest for t in train])}
+    for k, v in tables.items():
+        arrays |= {k: pd.concat(v).to_numpy(np.float32), f"{k}_cols": np.array(v[0].columns, dtype=str), f"{k}_n": np.array([len(x) for x in v])}
     arrays |= {"y": np.concatenate([t.y for t in train]), "ys": np.concatenate([t.ys for t in train]),
-               "e": np.concatenate([r.y for r in rows]), "tail": np.concatenate([r.tail for r in rows])}
+               "e": np.concatenate([t.end_rows.y for t in train]), "tail": np.concatenate([t.end_rows.tail for t in train])}
     np.savez_compressed(path, **arrays)
     return len(arrays["tail"])
 
 
-def load_bundled(path: Path = BUNDLED) -> list[Train]:
+def load_bundled(path: Path | None = None) -> list[Train]:
+    path = path or BUNDLED
     if not path.exists():
         return []
     with np.load(path) as z:
-        X, H, E, L = (pd.DataFrame(z[k], columns=z[f"{k}_cols"]) for k in "XHEL")
-        return [Train(X, z["y"], H, z["ys"], end_rows=ends.Rows(E, z["e"], L, z["tail"]))]
+        z = {k: z[k] for k in z.files}
+    cut = {k: np.r_[0, np.cumsum(z[f"{k}_n"])] for k in "XHEL"}
+    part = lambda k, i, v=None: (z[v] if v else pd.DataFrame(z[k], columns=z[f"{k}_cols"]))[cut[k][i]:cut[k][i + 1]]
+    return [Train(part("X", i), part("X", i, "y"), part("H", i), part("H", i, "ys"), str(z["keys"][i]), str(z["digests"][i]),
+                  ends.Rows(part("E", i), part("E", i, "e"), part("L", i), part("L", i, "tail"))) for i in range(len(z["keys"]))]
 
 
-def _labelled(but: str | None = None) -> list[MatchDir]:
-    return [md for md in MatchDir.all() if md.id != but and (md / "labels.json").exists()
+def _labelled(but: str | None = None, also: set[str] = frozenset()) -> list[MatchDir]:
+    return [md for md in MatchDir.all() if md.id != but
+            and ((md / "labels.json").exists() or (md / "review.json").exists() or md.id in also)
             and (md / "players.parquet").exists() and (md / "audio_hits.parquet").exists()]
+
+
+def training_set(target: MatchData) -> list[Train]:
+    """Todo lo que se sabe menos las etiquetas de partido entero del que se va a analizar (esas, por mitades)."""
+    base = {t.key: t for t in load_bundled()}
+    full = {key(target.md.id, k) for k in ("puntos", "extra")} if target.full else set()
+    for md in _labelled():
+        same = md.id == target.md.id
+        try:
+            new = [x for x in (target.labels if same else labels.of(md)) if key(md.id, x.kind) not in full
+                   and getattr(base.get(key(md.id, x.kind)), "digest", None) != x.digest()]
+            if new:
+                d = target if same else load(md)
+                base |= {(t := examples(d, x)).key: t for x in new}
+        except (ValueError, OSError, KeyError):      # otro partido con ficheros dañados no puede parar este
+            continue
+    return [t for k, t in base.items() if k not in full]
 
 
 @dataclass
@@ -167,38 +231,29 @@ class Prediction:
 
 
 def predict_all(target: MatchData, base: list[Train]) -> Prediction:
-    prob, p_serve, models = np.zeros(len(target.t)), np.zeros(len(target.hf)), []
-    ht = target.hf.t.to_numpy()
-    H = target.hf.drop(columns="t")
+    out = Prediction(np.zeros(len(target.t)), np.zeros(len(target.hf)), [])
+    ht, H = target.hf.t.to_numpy(), target.hf.drop(columns="t")
 
-    def apply(m: Models, mi: np.ndarray, mh: np.ndarray, spans) -> None:
-        if mi.any():
-            prob[mi] = m.instant.predict_proba(target.X[mi])[:, 1]
-        if mh.any():
-            p_serve[mh] = m.serve.predict_proba(H[mh])[:, 1]
-        models.extend((s, m.end) for s in spans)
+    def apply(train: list[Train], spans: list[tuple[float, float]]) -> None:
+        if not _learnable(train):
+            return
+        m = fit(train)
+        for s in spans:
+            mi, mh = _in(target.t, s), _in(ht, s)
+            out.prob[mi], out.p_serve[mh] = _mean(m.instant, target.X[mi]), _mean(m.serve, H[mh])
+            out.ends.append((s, m.end))
     inf = float("inf")
-    if not target.labeled:
-        if base:
-            apply(fit(base), np.ones(len(prob), bool), np.ones(len(ht), bool), [(-inf, inf)])
-        return Prediction(prob, p_serve, models)
-    a, b = target.labeled
+    lab = target.full
+    if lab is None:
+        apply(base, [(-inf, inf)])
+        return out
+    a, b = lab.spans[0][0], lab.spans[-1][1]
     mid = (a + b) / 2
-    for test, tr in (((a, mid), (mid, b)), ((mid, b), (a, mid))):
-        train = [t for t in [*base, _examples(target, tr)] if len(t.y)]
-        if train and len(np.unique(np.concatenate([t.y for t in train]))) == 2 \
-                and len(np.unique(np.concatenate([t.ys for t in train]))) == 2:
-            apply(fit(train), _in(target.t, test), _in(ht, test), [test])
-    rest_i, rest_h = ~_in(target.t, target.labeled), ~_in(ht, target.labeled)
-    if rest_i.any() or rest_h.any():
-        apply(fit([*base, _examples(target, target.labeled)]), rest_i, rest_h, [(-inf, a), (b, inf)])
-    return Prediction(prob, p_serve, models)
-
-
-def predict(target: MatchData, others: list[MatchData]) -> tuple[np.ndarray, np.ndarray]:
-    """P(en juego) por instante y P(saque) por golpe para `target`."""
-    p = predict_all(target, [_examples(d, d.labeled) for d in others if d.labeled])
-    return p.prob, p.p_serve
+    for test, rest in (((a, mid), (mid, b)), ((mid, b), (a, mid))):
+        apply([*base, examples(target, lab, rest)], [test])
+    if (~_in(target.t, (a, b))).any():
+        apply([*base, examples(target, lab)], [(-inf, a), (b, inf)])
+    return out
 
 
 def fix_ends(target: MatchData, pred: Prediction, pts: list[dict]) -> list[dict]:
@@ -212,20 +267,11 @@ def fix_ends(target: MatchData, pred: Prediction, pts: list[dict]) -> list[dict]
 
 def detect(video_id: str, params: PointParams = PointParams()) -> list[dict]:
     target = load(MatchDir(video_id))
-    base = []
-    for md in _labelled(but=video_id):
-        try:
-            d = load(md)
-        except (ValueError, OSError, KeyError):      # otro partido con ficheros dañados no puede parar este
-            continue
-        if d.labeled:
-            base.append(_examples(d, d.labeled))
-    if not base and not target.labeled:
-        base = load_bundled()
-        if not base:
-            raise RuntimeError("no hay ningún partido etiquetado del que aprender a encontrar los puntos")
+    base = training_set(target)
+    if not _learnable(base) and not target.full:
+        raise RuntimeError("no hay ningún partido etiquetado del que aprender a encontrar los puntos")
     pred = predict_all(target, base)
-    pts = detect_points(target.t, pred.prob, target.hits, target.hf, pred.p_serve, target.players, params)
+    pts = detect_points(target.t, pred.prob, target.hf, pred.p_serve, target.players, params)
     pts = fix_ends(target, pred, pts)
     m = target.md.match
     pts = [p for p in pts if p["start"] >= m.start_time - 1.0 and m.counts(p["start"] + 0.15)]
@@ -239,7 +285,8 @@ def detect(video_id: str, params: PointParams = PointParams()) -> list[dict]:
     for p in pts:
         if out and p["start"] < out[-1]["end"]:
             q = out[-1]
-            out[-1] = {**q, "end": max(q["end"], p["end"]), "p_serve": max(q["p_serve"], p["p_serve"])}
+            out[-1] = {**q, "end": max(q["end"], p["end"]), "p_serve": max(q["p_serve"], p["p_serve"]),
+                       "p_ok": min(q["p_ok"], p["p_ok"])}
         else:
             out.append(p)
     return out

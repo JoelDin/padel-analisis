@@ -1,44 +1,6 @@
-"""Segmentación de puntos (rallies) y su evaluación contra etiquetas.
-
-v1: solo audio. Se agrupan los golpes cuyo hueco es menor que `max_gap`; un grupo con al menos
-`min_hits` golpes (por encima de `min_z`) es un punto. El inicio es el primer golpe (el saque)
-y el fin el último golpe más un margen para el bote final.
-"""
-
-from dataclasses import dataclass
+"""Comparación de los puntos detectados con los etiquetados a mano."""
 
 import numpy as np
-import pandas as pd
-
-
-@dataclass
-class RallyParams:
-    min_z: float = 8.0
-    max_gap: float = 4.0
-    min_hits: int = 3
-    pre: float = 0.3          # el saque suele empezar un poco antes del primer golpe (bote previo)
-    post: float = 1.0
-    min_dur: float = 1.5
-
-
-def detect_rallies(hits: pd.DataFrame, p: RallyParams = RallyParams(), t_min: float = 0.0,
-                   t_max: float = float("inf")) -> list[tuple[float, float]]:
-    t = hits.loc[(hits.z >= p.min_z) & (hits.t >= t_min) & (hits.t <= t_max), "t"].to_numpy()
-    if len(t) == 0:
-        return []
-    groups, cur = [], [t[0]]
-    for x in t[1:]:
-        if x - cur[-1] <= p.max_gap:
-            cur.append(x)
-        else:
-            groups.append(cur)
-            cur = [x]
-    groups.append(cur)
-    out = []
-    for g in groups:
-        if len(g) >= p.min_hits and g[-1] - g[0] >= p.min_dur:
-            out.append((g[0] - p.pre, g[-1] + p.post))
-    return out
 
 
 def _iou(a, b) -> float:
@@ -75,63 +37,3 @@ def evaluate(pred: list[tuple[float, float]], truth: list[tuple[float, float]], 
         "false": [pred[i] for i in range(len(pred)) if i not in used_p],
         "matches": matches,
     }
-
-
-# ── v2: clasificador por instante + segmentación ────────────────────
-@dataclass
-class SegParams:
-    threshold: float = 0.5
-    fill_gap: float = 2.0       # huecos menores se rellenan (globos, bola parada un momento)
-    min_dur: float = 2.0
-    pre: float = 0.15           # el inicio se ajusta al golpe de saque
-    post: float = 0.8
-
-
-def segment(t: np.ndarray, prob: np.ndarray, hits: pd.DataFrame, p: SegParams = SegParams()) -> list[tuple[float, float]]:
-    on = prob >= p.threshold
-    segs, start = [], None
-    for ti, o in zip(t, on):
-        if o and start is None:
-            start = ti
-        elif not o and start is not None:
-            segs.append([start, ti])
-            start = None
-    if start is not None:                       # se acaba el vídeo a mitad de punto
-        segs.append([start, t[-1]])
-    merged = []
-    for s in segs:
-        if merged and s[0] - merged[-1][1] <= p.fill_gap:
-            merged[-1][1] = s[1]
-        else:
-            merged.append(s)
-    ht = hits.loc[hits.z >= 5, "t"].to_numpy()
-    out = []
-    for a, b in merged:
-        inside = ht[(ht >= a - 1.0) & (ht <= b + 0.5)]
-        if len(inside):                      # inicio en el saque, fin tras el último golpe
-            a, b = inside[0] - p.pre, inside[-1] + p.post
-        if b - a >= p.min_dur:
-            out.append((float(a), float(b)))
-    return out
-
-
-def split_on_silence(segs: list[tuple[float, float]], hits: pd.DataFrame, gap: float = 3.5,
-                     p: SegParams = SegParams()) -> list[tuple[float, float]]:
-    """Parte un segmento donde hay un silencio largo entre golpes: en juego la bola no tarda tanto en
-    volver a sonar, así que lo de después es otro saque (punto nuevo o segundo saque; los segundos
-    saques se vuelven a unir después mirando desde qué lado se saca)."""
-    ht = hits.loc[hits.z >= 5, "t"].to_numpy()
-    out = []
-    for a, b in segs:
-        inside = ht[(ht >= a) & (ht <= b)]
-        cuts = [i + 1 for i in range(len(inside) - 1) if inside[i + 1] - inside[i] > gap]
-        bounds = [0] + cuts + [len(inside)]
-        if len(inside) == 0 or not cuts:
-            out.append((a, b))
-            continue
-        for k, (i, j) in enumerate(zip(bounds, bounds[1:])):
-            s = a if k == 0 else inside[i] - p.pre
-            e = b if j == len(inside) else inside[j - 1] + p.post
-            out.append((float(s), float(e)))
-    return out
-

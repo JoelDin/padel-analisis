@@ -18,6 +18,9 @@ from padel.config import MatchDir, write_atomic
 LONG_S = 45.0
 MIN_PIECE_S = 1.0         # un trozo más corto que esto al partir no es un punto (dos marcas casi en el mismo sitio)
 SHORT_S = 3.0
+UNSURE = 0.7              # P(está bien puesto) por debajo de la que se pregunta; en partidos no vistos pilla la mitad de los malos
+TINY_S = 2.0
+# lo que se preguntaba de los puntos detectados con versiones anteriores, que no traen esa probabilidad
 NO_SERVE, NO_SERVE_MAX_S = 0.2, 10.0      # sin saque claro y corto (los largos sin saque suelen ser puntos de verdad)
 
 ADDED = "+"
@@ -138,11 +141,14 @@ def doubts(md: MatchDir) -> list[dict]:
             continue
         dur = p["end"] - p["start"]
         why = []
-        if p.get("p_serve", 1) < NO_SERVE and dur < NO_SERVE_MAX_S:
+        if "p_ok" in p:
+            if p["p_ok"] < UNSURE:
+                why.append("no tengo claro dónde empieza o acaba: ¿está bien puesto?")
+        elif p.get("p_serve", 1) < NO_SERVE and dur < NO_SERVE_MAX_S:
             why.append("no he visto un saque claro y es corto: ¿es un punto de verdad?")
         if dur > LONG_S:
             why.append(f"dura {dur:.0f} s: ¿son varios puntos juntos?")
-        if dur < SHORT_S:
+        if dur < (TINY_S if "p_ok" in p else SHORT_S):
             why.append(f"dura {dur:.1f} s: ¿es un punto o solo una bola suelta?")
         if a and not why:
             why.append("corregido a mano")
@@ -254,6 +260,12 @@ def apply(md: MatchDir) -> list[tuple[float, float]]:
         (hand if _edited(r) else auto).extend(_pieces(p, r))
     hand += [s for k, r in loose if _edited(r) and _in_match(match, r.get("start", float(k)))
              for s in _pieces(_loose_point(k, r), r)]
+    # un «sí, es un punto» que al volver a detectar se ha quedado sin nada encima: el usuario lo vio, así que está
+    for k, r in loose:
+        p = _loose_point(k, r)
+        if r.get("verdict") == "ok" and not _edited(r) and _in_match(match, p["start"]) \
+                and not any(overlap(p["start"], p["end"], c, d)[0] > MIN_PIECE_S for c, d in auto + hand):
+            hand.append((p["start"], p["end"]))
     for _, r in added(review):
         if r.get("verdict") == "no":
             continue

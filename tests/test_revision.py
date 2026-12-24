@@ -504,3 +504,30 @@ def test_jugadores_sin_los_ultimos_minutos(match_with_video, monkeypatch):  # no
     monkeypatch.setattr(players, "_frames", lambda v, w, h, fps, until=None: ((i, np.zeros((h, w, 3), np.uint8)) for i in range(560)))
     with pytest.raises(RuntimeError, match="se corta en el minuto"):
         run_players(match_with_video, duration=600 / players.ANALYSIS_FPS)
+
+
+def test_un_punto_confirmado_no_se_pierde_al_volver_a_detectar(data):
+    from padel import review
+
+    md = full()
+    write(md / "points.json", {"points": [{"start": 100.0, "end": 110.0, "p_serve": 1.0, "p_ok": .9}]})
+    write(md / "review.json", {"50.00": {"verdict": "ok", "orig_end": 58.0}, "70.00": {"verdict": "no", "orig_end": 75.0},
+                               "98.00": {"verdict": "ok", "orig_end": 103.0}})
+    m = md.match
+    m.set_times, m.non_scoring = [], []
+    md.save_match(m)
+    assert review.apply(md) == [(50.0, 58.0), (100.0, 110.0)]
+
+
+def test_se_pregunta_por_los_puntos_poco_seguros(data):
+    from padel import review
+
+    md = full()
+    write(md / "review.json", {})
+    write(md / "points.json", {"points": [
+        {"start": 10.0, "end": 20.0, "p_serve": .05, "p_ok": .95}, {"start": 30.0, "end": 40.0, "p_serve": 1.0, "p_ok": .4},
+        {"start": 50.0, "end": 58.0, "p_serve": .05}]})                  # el último, de una versión anterior
+    m = md.match
+    m.set_times, m.non_scoring = [], []
+    md.save_match(m)
+    assert [d["start"] for d in review.doubts(md)] == [30.0, 50.0]

@@ -84,18 +84,22 @@ El resumen de cada partido dice siempre qué toca ahora.
 
 | Parte | Resultado medido |
 |---|---|
-| **Encontrar los puntos** | 101 de 101 en el partido etiquetado a mano, con 1 de más; el inicio se clava a ±0,12 s |
-| **Final de cada punto** | La mitad queda a menos de 0,65 s; en unos 17 de 101 se va más de 2 s |
+| **Encontrar los puntos** | 188 de 203 (93 %) en partidos que no había visto, con 12 de más |
+| **Dónde empieza y acaba cada uno** | En el 82 % de los puntos está todo en su sitio: el inicio a menos de 1,5 s y el final a menos de 3 s |
+| **Saber de cuáles dudar** | Pregunta por 1 de cada 5 puntos; de los demás, 9 de cada 10 están bien del todo |
 | **Reconocer la pista** | De 27 cámaras probadas, 13 solas y bien. En el resto no se lo inventa: pide marcarla |
 | **Marcador** | Cuadra en 99 de 100 puntos con los ganadores dichos a mano. Con la mitad sin responder, acierta el 67 % |
 | **Proponer quién ganó, por la bola** | 57 %: todavía no sirve para fiarse. El detector de bola no viene incluido: hay que entrenarlo |
 
-Solo hay un partido etiquetado entero, así que en otras pistas puede variar.
+Los puntos se han medido con cuatro partidos en dos pistas (uno etiquetado entero y trozos de los otros tres),
+analizando cada uno con lo aprendido solo de los demás: es lo que pasa al meter un vídeo nuevo. En la pista más
+ruidosa, donde se oye la de al lado, acierta menos (74 % del todo bien) que en las tranquilas (86 %). Lo que
+corriges al revisar se usa para aprender, así que los siguientes partidos salen mejor.
 
 ### Lo que falta
 
 - Saber quién gana cada punto sin preguntarlo, siguiendo la bola: al fondo ocupa 2 o 3 píxeles y sale borrosa.
-- Afinar el final de los puntos y aprender de las correcciones que se hacen a mano.
+- Más partidos etiquetados en pistas distintas, sobre todo donde se oye la de al lado.
 - Reconocer cada golpe (volea, bandeja, víbora, globo…) y los errores no forzados.
 - Historial de cada jugador entre partidos.
 
@@ -121,7 +125,7 @@ desde la aplicación, y cada uno se puede repetir por separado.
 | 2 | **Calibrar la pista** | Busca las líneas de la pista en la imagen y ajusta una cámara que encaje con ellas, para pasar de píxeles a metros (pista de 10 × 20 m). Si no encaja, no guarda nada y pide marcarla en la pestaña Pista. | `court.py` |
 | 3 | **Detectar jugadores** | YOLO11-pose en tres pasadas por fotograma: imagen completa para el lado cercano, la mitad lejana ampliada ×2 y la franja del fondo ampliada ×3, para no perder a los jugadores lejanos. Los pies se pasan a metros con la homografía. | `perception/players.py` |
 | 4 | **Oír los golpes** | El golpe de pala es un sonido seco entre ~0,8 y 6 kHz: se calcula el *spectral flux* en esa banda, se normaliza (mediana/MAD) y se buscan picos. | `perception/audio_hits.py` |
-| 5 | **Detectar los puntos** | Cada 0,5 s se calculan rasgos de audio (golpes cerca) y de jugadores (cuántos hay, velocidad, formación de saque). Un clasificador decide si se está jugando y otro si cada golpe es un saque. Los segmentos se parten por los saques y se unen los primeros saques fallados. | `events/features.py`, `events/model.py`, `events/points.py` |
+| 5 | **Detectar los puntos** | Un clasificador decide cada 0,5 s si se está jugando y otro si cada golpe es un saque, mirando los golpes cercanos y cómo están colocados los jugadores (en proporción a cómo se mueven en ese vídeo, para que dé igual la cámara). Luego se busca el reparto de puntos más probable de todo el partido a la vez, se unen los primeros saques fallados y se calcula cuánto fiarse de cada punto. Aprende también de lo que corriges. | `events/features.py`, `events/points.py`, `events/model.py`, `events/labels.py` |
 | 6 | **Quién saca** | Justo antes del saque, el lado que saca es el que tiene un jugador en la red; la posición del sacador dice desde qué mitad saca. | `events/serve.py` |
 | 7 | **Quién es quién** | Reconoce a cada jugador por el color de la ropa (histogramas HSV de camiseta, mangas, pantalón y zapatillas) y por la rotación del saque. Basta con nombrar las miniaturas una vez por partido. | `perception/identity.py` |
 | 8 | **Seguir la bola** | Red tipo TrackNet (U-Net pequeña sobre 3 fotogramas seguidos → mapa de calor). Un seguimiento elige la bola del punto y descarta las que están paradas en el suelo. | `perception/ball.py`, `perception/ball_track.py` |

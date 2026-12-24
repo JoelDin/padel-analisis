@@ -1,98 +1,119 @@
-"""Evalúa la detección de puntos completa (en juego + saques + unión de saques repetidos + final del punto)
-contra lo etiquetado a mano, siempre con validación cruzada: cada trozo del tramo etiquetado se predice con
-modelos entrenados solo con los demás trozos (nunca han visto sus etiquetas).
+"""Evalúa la detección de puntos «dejando un partido fuera»: cada partido con etiquetas se analiza con lo aprendido
+solo de los demás, que es lo que pasa al meter un vídeo nuevo.
 
-uso: PADEL_MATCH=<id> uv run python scripts/eval_points.py [2 3 5 8] [--variantes] [--finales]
+uso: uv run python scripts/eval_points.py [--etiquetas fichero.json] [--propio] [--detalle] [id…]
 
-Los números son en cuántos trozos partir (por defecto 2, por mitades). --variantes compara además los parámetros
-de PointParams, y --finales lista los puntos cuyo final se va más de un segundo.
+--etiquetas  etiquetas que no están en data/ (formato en padel/events/labels.py: from_file)
+--propio     además, por trozos: lo aprendido de los demás y del resto del propio partido (lo que se gana al corregir)
+--detalle    lista los puntos que fallan
+
+«Bien del todo»: encontrado, con el inicio a menos de 1,5 s y el final a menos de 3 s. Los inicios y finales que
+nadie ha confirmado (ver labels.py) no cuentan ni a favor ni en contra.
 """
-import os
-import sys
+import argparse
+import multiprocessing as mp
+from pathlib import Path
 
 import numpy as np
 
 from padel.config import MatchDir
 from padel.events import model as M
+from padel.events.labels import Labels, from_file
 from padel.events.points import PointParams, detect_points
-from padel.events.rallies import SegParams, evaluate
+from padel.events.rallies import evaluate
 
-VARIANTS = {
-    "sin unir saques": PointParams(merge_offset=99),
-    "falta máx 7": PointParams(max_fault_dur=7),
-    "falta máx 12": PointParams(max_fault_dur=12),
-    "descartar sin saque": PointParams(drop_no_serve=True),
-    "umbral saque 0.25": PointParams(serve_thr=0.25),
-    "umbral saque 0.6": PointParams(serve_thr=0.6),
-    "silencio 2.5": PointParams(serve_gap=2.5),
-    "seg umbral 0.4": PointParams(seg=SegParams(threshold=0.4)),
-    "sin continuar": PointParams(continue_gap=0),
-    "continuar 3.2": PointParams(continue_gap=3.2),
-    "sin mirar atrás": PointParams(lookback=0.5),
-    "sin saques sueltos": PointParams(orphan_thr=2),
-    "saques sueltos 0.5": PointParams(orphan_thr=0.5),
-    "unir con margen 0.5": PointParams(merge_offset=0.5),
-}
+START_S, END_S, BLOCKS, INF = 1.5, 3.0, 4, float("inf")
+DATA: dict[str, M.MatchData] = {}
+TRAIN: dict[str, list[M.Train]] = {}
 
 
-def cross(d: M.MatchData, k: int) -> M.Prediction:
-    """Predicción de todo el tramo etiquetado partido en k trozos, cada uno con lo aprendido de los demás."""
-    a, b = d.labeled
-    edges = np.linspace(a, b, k + 1)
-    out = M.Prediction(np.zeros(len(d.t)), np.zeros(len(d.hf)), [])
-    ht, H = d.hf.t.to_numpy(), d.hf.drop(columns="t")
-    for lo, hi in zip(edges[:-1], edges[1:]):
-        m = M.fit([M._examples(d, r) for r in ((a, lo), (hi, b)) if r[1] - r[0] > 1])
-        mi, mh = M._in(d.t, (lo, hi)), M._in(ht, (lo, hi))
-        out.prob[mi] = m.instant.predict_proba(d.X[mi])[:, 1]
-        out.p_serve[mh] = m.serve.predict_proba(H[mh])[:, 1]
-        out.ends.append(((lo, hi), m.end))
+def load(a: tuple[str, Path | None]) -> tuple[str, M.MatchData, list[M.Train]]:
+    vid, extra = a
+    d = M.load(MatchDir(vid))
+    if extra and (lab := from_file(vid, extra)):
+        lab.kind = "extra"
+        d.labels.append(lab)
+    return vid, d, [M.examples(d, lab) for lab in d.labels]
+
+
+def score(pts: list[dict], lab: Labels) -> dict:
+    inside = lambda p: any(a <= (p["start"] + p["end"]) / 2 <= b for a, b in lab.spans)
+    T, P = lab.rallies, [p for p in pts if inside(p)]
+    e = evaluate([(p["start"], p["end"]) for p in P], [(r["start"], r["end"]) for r in T])
+    out = {"n": len(T), "tp": e["tp"], "extra": len(e["false"]), "start": 0, "end": 0, "good": 0, "bad": []}
+    out["bad"] += [f"falta {a:.0f}–{b:.0f}" for a, b in e["missed"]] + [f"sobra {a:.0f}–{b:.0f}" for a, b in e["false"]]
+    for i, j in e["matches"]:
+        p, r = P[i], T[j]
+        # si hubo falta de primer saque vale empezar en cualquiera de los dos
+        near = [p["start"] - r["start"]] + ([p["own_start"] - r["start"], p["start"] - r["second"]] if r.get("second") else [])
+        ds, de = min(near, key=abs) if r.get("start_ok", True) else 0.0, p["end"] - r["end"] if r.get("end_ok", True) else 0.0
+        out["start"] += abs(ds) > START_S
+        out["end"] += abs(de) > END_S
+        out["good"] += abs(ds) <= START_S and abs(de) <= END_S
+        if abs(ds) > START_S or abs(de) > END_S:
+            out["bad"].append(f"{r['start']:.0f}: inicio {ds:+.1f} final {de:+.1f}")
     return out
 
 
-def show(name: str, d: M.MatchData, pts: list[dict]) -> np.ndarray:
-    """Una línea de resultados; devuelve cuánto se va el final de cada punto etiquetado (NaN si no se encontró)."""
-    pts = [p for p in pts if d.labeled[0] <= p["start"] < d.labeled[1]]
-    e = evaluate([(p["start"], p["end"]) for p in pts], d.rallies)
-    err = np.full(len(d.rallies), np.nan)
-    for i, j in e["matches"]:
-        err[j] = pts[i]["end"] - d.rallies[j][1]
-    x = err[np.isfinite(err)]
-    print(f"{name:22s} {e['tp']}/{len(d.rallies)} falsos {e['n_pred'] - e['tp']:2d} inicio±{e['start_abs_med']:.2f} "
-          f"fin±{e['end_abs_med']:.2f} (media {np.abs(x).mean():.2f}; >1 s tarde {(x > 1).sum()}, pronto {(x < -1).sum()}; "
-          f">2 s tarde {(x > 2).sum()}, pronto {(x < -2).sum()}) cubierto {e['time_recall']:.3f} "
-          f"sobrante {1 - e['time_precision']:.3f}  fallados {[round(a) for a, _ in e['missed']]} "
-          f"falsos {[round(a) for a, _ in e['false']]}", flush=True)
-    return err
+def predict(a: tuple[str, int | None]):
+    """Predicción de un partido entero (None) o de su trozo k, aprendiendo también del resto."""
+    vid, k = a
+    d, base = DATA[vid], [t for v, ts in TRAIN.items() if v != vid for t in ts]
+    if k is None:
+        span = (-INF, INF)
+    else:
+        q = np.quantile([r["start"] for x in d.labels for r in x.rallies], np.linspace(0, 1, BLOCKS + 1)) - 3
+        q[0], q[-1] = -INF, INF
+        span = (q[k], q[k + 1])
+        base += [M.examples(d, x, r) for x in d.labels for r in ((-INF, span[0] - 15), (span[1] + 15, INF)) if r[0] < r[1]]
+    m = M.fit([t for t in base if len(t.y)])
+    p = M.Prediction(M._mean(m.instant, d.X), M._mean(m.serve, d.hf.drop(columns="t")), [((-INF, INF), m.end)])
+    return a, span, p.prob, p.p_serve, [q for q in M.fix_ends(d, p, detect_points(d.t, p.prob, d.hf, p.p_serve, d.players))]
 
 
 def main():
-    d = M.load(MatchDir(os.environ["PADEL_MATCH"]))
-    if not d.labeled:
-        sys.exit("ese partido no tiene puntos etiquetados")
-    for k in [int(a) for a in sys.argv[1:] if a.isdigit()] or [2]:
-        pred = cross(d, k)
-        s = pred.p_serve >= PointParams().serve_thr
-        m = M._in(d.hf.t.to_numpy(), d.labeled)
-        print(f"── en {k} trozos. Saques: bien {(s & d.ys)[m].sum()}, de más {(s & ~d.ys)[m].sum()}, "
-              f"sin ver {(~s & d.ys)[m].sum()}")
-
-        def points(pp=PointParams()):
-            return detect_points(d.t, pred.prob, d.hits, d.hf, pred.p_serve, d.players, pp)
-        old = show("sin corregir el final", d, points())
-        new = show("con final corregido", d, M.fix_ends(d, pred, points()))
-        gain = np.abs(old) - np.abs(new)
-        gain = gain[np.isfinite(gain)]
-        rng = np.random.default_rng(0)
-        lo, hi = np.percentile(rng.choice(gain, (4000, len(gain))).mean(axis=1), [2.5, 97.5])
-        print(f"   el error del final baja {gain.mean():.2f} s de media (intervalo del 95 %: {lo:.2f} a {hi:.2f})")
-        if "--variantes" in sys.argv:
-            for name, pp in VARIANTS.items():
-                show(name, d, M.fix_ends(d, pred, points(pp)))
-        if "--finales" in sys.argv:
-            for (a, b), o, n in zip(d.rallies, old, new):
-                if abs(n) > 1:
-                    print(f"   punto {a:7.1f}–{b:7.1f}: el final se va {n:+.1f} s (antes {o:+.1f})")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("ids", nargs="*")
+    ap.add_argument("--etiquetas", type=Path)
+    ap.add_argument("--propio", action="store_true")
+    ap.add_argument("--detalle", action="store_true")
+    ap.add_argument("--guardar", type=Path, help="carpeta donde dejar las probabilidades, para probar parámetros")
+    o = ap.parse_args()
+    import json
+    also = set(json.loads(o.etiquetas.read_text())) if o.etiquetas else set()
+    ctx = mp.get_context("fork")
+    with ctx.Pool(4) as pool:
+        for vid, d, tr in pool.map(load, [(md.id, o.etiquetas) for md in M._labelled(also=also)], chunksize=1):
+            if d.labels:
+                DATA[vid], TRAIN[vid] = d, tr
+                for x in d.labels:
+                    for r in x.rallies:
+                        if r.get("first_serve_fault") and (s := d.hf.t[M.serve_targets([r], d.hf)]).size > 1:
+                            r["second"] = float(s.iloc[-1]) - PointParams().pre
+    ids = o.ids or list(DATA)
+    with ctx.Pool(4) as pool:
+        res = pool.map(predict, [(v, k) for v in ids for k in ([None, *range(BLOCKS)] if o.propio else [None])], chunksize=1)
+    total = {}
+    for vid in ids:
+        for name, part in (("sin haberlo visto", [r for r in res if r[0] == (vid, None)]),
+                           ("aprendiendo también del resto", [r for r in res if r[0][0] == vid and r[0][1] is not None])):
+            if not part:
+                continue
+            pts = [p for _, (a, b), *_, ps in part for p in ps if a <= p["start"] < b]
+            for x in DATA[vid].labels:
+                s = score(pts, x)
+                print(f"{vid[:8]} {x.kind:10s} {name}: {s['tp']}/{s['n']} encontrados, {s['extra']} de más, inicio mal {s['start']}, "
+                      f"final mal {s['end']}, bien del todo {s['good']}/{s['n']}", flush=True)
+                if o.detalle:
+                    print("     " + "; ".join(s["bad"]))
+                t = total.setdefault(name, [0, 0, 0, 0])
+                for i, c in enumerate(("n", "tp", "extra", "good")):
+                    t[i] += s[c]
+            if o.guardar:
+                o.guardar.mkdir(exist_ok=True)
+                np.savez(o.guardar / f"{vid[:8]}_{'solo' if 'visto' in name else 'propio'}.npz", prob=part[0][2], p_serve=part[0][3])
+    for name, (n, tp, extra, good) in total.items():
+        print(f"TOTAL {name}: {tp}/{n} encontrados, {extra} de más, bien del todo {good}/{n} ({good / n:.0%})")
 
 
 if __name__ == "__main__":

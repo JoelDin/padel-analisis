@@ -11,9 +11,12 @@ Medido con validación cruzada en el partido etiquetado (scripts/eval_points.py)
 """
 
 from dataclasses import dataclass
+from multiprocessing import current_process
 
 import numpy as np
 import pandas as pd
+
+from padel.events.features import window_means
 
 HIT_MIN_Z = 5
 AFTER_S = 10.0          # golpes de después de cada punto que se usan como ejemplo de «ya no es del punto»
@@ -27,8 +30,6 @@ PLAYER_WINDOWS = {"a": (-1, 0), "b": (0, 0.8), "c": (0.8, 1.8), "d": (1.8, 3.5),
 def features(hits: pd.DataFrame, pf: pd.DataFrame, t_grid: np.ndarray, prob: np.ndarray) -> tuple[np.ndarray, pd.DataFrame]:
     """(instantes, rasgos) de cada golpe oído. `prob`: P(en juego) en la rejilla. Falta `ts`, el tiempo desde
     que empezó el punto, que depende del punto."""
-    from padel.events.points import _window_means
-
     h = hits[hits.z >= HIT_MIN_Z]
     t, z = h.t.to_numpy(float), h.z.to_numpy(float)
     n, i = len(t), np.arange(len(t))
@@ -44,7 +45,7 @@ def features(hits: pd.DataFrame, pf: pd.DataFrame, t_grid: np.ndarray, prob: np.
     X["z_rel"] = z / np.maximum((cs[i + 1] - cs[lo]) / (i + 1 - lo), 1e-6)
     for o in PROB_OFFSETS:
         X[f"p{o}"] = np.interp(t + o, t_grid, prob) if len(t_grid) else np.zeros(n)
-    parts = [pd.DataFrame(X)] + [_window_means(pf, t, a, b).add_prefix(f"{k}_") for k, (a, b) in PLAYER_WINDOWS.items()]
+    parts = [pd.DataFrame(X)] + [window_means(pf, t, a, b).add_prefix(f"{k}_") for k, (a, b) in PLAYER_WINDOWS.items()]
     return t, pd.concat(parts, axis=1)
 
 
@@ -58,21 +59,25 @@ class Rows:
     tail: np.ndarray
 
 
-def training_rows(t: np.ndarray, X: pd.DataFrame, rallies: list[tuple[float, float]], rng: tuple[float, float]) -> Rows:
-    R = np.array(sorted(r for r in rallies if rng[0] <= r[0] < rng[1]), float).reshape(-1, 2)
+def training_rows(t: np.ndarray, X: pd.DataFrame, rallies: list[dict], labelled: np.ndarray) -> Rows:
+    """`labelled`: golpes que caen en un tramo etiquetado. Un punto con `end_ok` falso no enseña nada: nadie ha dicho
+    que acabe justo ahí."""
+    R = sorted(rallies, key=lambda r: r["start"])
     if not len(R) or not len(t):
         return Rows(X.iloc[:0].assign(ts=0.0), np.zeros(0, bool), X.iloc[:0].assign(ts=0.0), np.zeros(0))
-    k = np.searchsorted(R[:, 0] - 0.4, t) - 1
-    use = (k >= 0) & (t >= rng[0]) & (t < rng[1])
+    a, b = np.array([r["start"] for r in R]), np.array([r["end"] for r in R])
+    ok = np.array([r.get("end_ok", True) for r in R])
+    k = np.searchsorted(a - 0.4, t) - 1
+    use = (k >= 0) & labelled
     k = k.clip(0)
-    X, inside = X.assign(ts=t - R[k, 0]), t <= R[k, 1] + SLACK
-    use &= t < R[k, 1] + AFTER_S
+    X, inside = X.assign(ts=t - a[k]), t <= b[k] + SLACK
+    use &= ok[k] & (t < b[k] + AFTER_S)
     last, tail = [], []
-    for a, b in R:
-        j = np.flatnonzero((t >= a - 0.05) & (t <= b + SLACK))
+    for s, e in zip(a[ok], b[ok]):
+        j = np.flatnonzero((t >= s - 0.05) & (t <= e + SLACK) & labelled)
         if len(j):
             last.append(j[-1])
-            tail.append(min(b - t[j[-1]], MAX_TAIL))
+            tail.append(min(e - t[j[-1]], MAX_TAIL))
     return Rows(X[use], inside[use], X.iloc[last], np.array(tail))
 
 
@@ -82,7 +87,7 @@ class EndModel:
         from sklearn.impute import SimpleImputer
         from sklearn.pipeline import make_pipeline
 
-        kw = dict(n_estimators=400, max_features=0.4, random_state=0, n_jobs=4)
+        kw = dict(n_estimators=400, max_features=0.4, random_state=0, n_jobs=1 if current_process().daemon else 4)
         imputer = lambda: SimpleImputer(keep_empty_features=True)
         y = np.concatenate([np.zeros(0, bool), *(r.y for r in rows)])
         tail = np.concatenate([np.zeros(0), *(r.tail for r in rows)])

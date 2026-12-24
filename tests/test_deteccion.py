@@ -11,8 +11,9 @@ import pytest
 from padel import config, court
 from padel.config import Match, MatchDir
 from padel.events import ends, model, winner
-from padel.events.features import audio_features, grid, player_features, player_frames
-from padel.events.points import detect_points, hit_features
+from padel.events.features import grid, grid_features, player_frames
+from padel.events.labels import from_review
+from padel.events.points import Certainty, decode, detect_points, hit_features, noisy
 from padel.events.serve import merge_repeated_serves
 from padel.perception import audio_hits, ball, ball_track, identity, players
 from padel.perception.tables import HIT_COLS, PLAYER_COLS, empty, read_hits, read_players, write_parquet
@@ -235,10 +236,10 @@ def test_golpes(tmp_path):
 
 def test_sin_golpes_o_sin_jugadores_no_revienta(md):
     t, hits, pl = grid(20.0), empty(HIT_COLS), empty(PLAYER_COLS)
-    X = pd.concat([audio_features(t, hits), player_features(t, player_frames(pl))], axis=1)
+    X = grid_features(t, hits, player_frames(pl))
     hf = hit_features(hits, pl)
     assert len(X) == len(t) and len(hf) == 0
-    assert detect_points(t, np.zeros(len(t)), hits, hf, np.zeros(0), pl) == []
+    assert detect_points(t, np.zeros(len(t)), hf, np.zeros(0), pl) == []
     assert merge_repeated_serves([(1.0, 5.0)], pl)[0]["start"] == 1.0
     assert len(grid(0.0)) == 0
     write_parquet(hits, md / "audio_hits.parquet")
@@ -257,11 +258,16 @@ def fake_match(md, n=12):
     write_parquet(pd.DataFrame({"t": ht, "z": np.full(len(ht), 20.0)}), md / "audio_hits.parquet")
     rows = []
     for t in np.arange(0, starts[-1] + 12, 1 / players.ANALYSIS_FPS):
-        k = max(0, np.searchsorted(starts, t + 1.5) - 1)
-        s = starts[k]
-        near = [(3 + 4 * (k % 2), 0.3), (7 - 4 * (k % 2), 7)] if -1.5 < t - s < 0.4 else [(7, 3 + np.sin(t * 4)), (3, 7)]
-        for x, y in [*near, (3, 16.5), (7, 13)]:
-            rows.append((t, .9, 0, 0, 0, 30, 60, 15, 60, x, y, b""))
+        k = max(0, np.searchsorted(starts, t + 5) - 1)
+        s, x, w = t - starts[k], 3 + 4 * (k % 2), np.sin(t * 4)
+        if -5 < s < 0.3:                                      # colocados para sacar: los que restan, al fondo
+            where = [(x, 0.3), (10 - x, 7.5), (3, 17.0), (7, 18.5)]
+        elif 0.3 <= s < 7:                                    # jugando: el que saca sube a la red
+            where = [(x + w, min(0.3 + 3 * s, 7)), (10 - x + w, 7), (3 + w, 17 + w), (7 - w, 17.5)]
+        else:                                                 # entre puntos: paseando
+            where = [(x, 5 + w), (10 - x, 4), (4, 13 + w), (6, 14)]
+        for cx, cy in where:
+            rows.append((t, .9, 0, 0, 0, 30, 60, 15, 60, cx, cy, b""))
     write_parquet(pd.DataFrame(rows, columns=list(PLAYER_COLS)).astype(
         {c: k for c, k in PLAYER_COLS.items() if k != "object"}), md / "players.parquet")
     (md / "meta.json").write_text(json.dumps({"width": 1920, "height": 1080, "fps": 50.0, "duration": starts[-1] + 12}))
@@ -286,6 +292,72 @@ def test_un_ordenador_sin_partidos_etiquetados_usa_lo_que_trae_el_programa(md, m
     monkeypatch.setattr(model.load_bundled, "__defaults__", (tmp_path / "no_esta.npz",))
     with pytest.raises(RuntimeError, match="ningún partido etiquetado"):
         model.detect(md.id)
+
+
+def test_el_reparto_de_puntos():
+    """Cada punto empieza en su saque y acaba en su último golpe, aunque entre medias no haya silencio."""
+    t = grid(60.0)
+    ht = np.array([5.0, 6.2, 7.4, 8.6, 11.0, 12.1, 13.3, 30.0, 40.0, 41.0, 42.0])
+    serve = np.full(len(ht), 0.02)
+    serve[[0, 4, 8]] = 0.95                                   # el del 11,0 viene 2,4 s después del último golpe
+    prob = np.where(((t >= 5) & (t <= 9)) | ((t >= 11) & (t <= 14)) | ((t >= 40) & (t <= 43)), 0.95, 0.05)
+    assert decode(t, prob, ht, serve) == [(0, 3), (4, 6), (8, 10)]
+    assert decode(t, np.zeros(len(t)), ht, np.zeros(len(ht))) == []
+
+
+def test_lo_seguro_que_es_un_punto():
+    t, ht = grid(60.0), np.array([5.0, 6.2, 7.4, 20.0, 21.0, 22.5, 24.0, 25.0, 26.0])
+    serve = np.array([.95, .02, .02, .95, .02, .02, .5, .02, .02])
+    prob = np.where(((t >= 5) & (t <= 8)) | ((t >= 20) & (t <= 27)), .95, .05)
+    sure = Certainty(t, prob, ht, serve)
+    assert sure(4.85, 8.2) > .9 and sure(40.0, 45.0) == 0
+    assert sure(19.85, 26.8, near_end=1) + sure(19.85, 23.3, near_end=1) <= 1.0001 and sure(19.85, 26.8) < sure(4.85, 8.2)      # ¿uno o dos?
+    assert Certainty(t, prob, np.zeros(0), np.zeros(0))(1.0, 2.0) == 0
+
+
+def test_da_igual_donde_este_el_fondo():
+    """La misma jugada con los metros del fondo mal calibrados da los mismos números."""
+    rows = [(x, y) for x, y in ((3, 0.5), (7, 7.5), (3, 17.0), (7, 19.0))]
+    def frames(k):
+        r = [(i * .13, .9, 0, 0, 0, 30, 60, 15, 60, x, 10 + (y - 10) * k, b"") for i in range(60) for x, y in rows]
+        return player_frames(pd.DataFrame(r, columns=list(PLAYER_COLS)))
+    a, b = frames(1.0), frames(1.3)
+    assert np.allclose(a[["Nf", "Nb", "Ff", "Fb"]], b[["Nf", "Nb", "Ff", "Fb"]])
+
+
+def test_lo_que_se_aprende_de_las_revisiones(md):
+    """Un «sí» sin tocar los tiempos no confirma dónde empieza ni dónde acaba; un «no» es que ahí no se jugaba."""
+    (md / "review.json").write_text(json.dumps({
+        "10.00": {"verdict": "ok", "orig_end": 30.0}, "50.00": {"verdict": "no", "orig_end": 55.0},
+        "100.00": {"verdict": "ok", "start": 102.0, "splits": [120.0], "ends": [112.0], "orig_end": 140.0},
+        "200.00": {"verdict": "ok", "splits": [220.0], "orig_end": 240.0},                     # falta dónde acaba el primero
+        "+300.00": {"added": True, "verdict": "ok", "t0": 300.0, "t1": 310.0}, "roto": {}}))
+    lab = from_review(md)
+    assert [(r["start"], r["end"], r["start_ok"], r["end_ok"]) for r in lab.rallies] == [
+        (10.0, 30.0, False, False), (102.0, 112.0, True, True), (120.0, 140.0, True, False)]
+    assert lab.known(np.array([5.0, 11.0, 20.0, 29.0, 52.0, 103.0, 115.0, 139.5, 210.0, 305.0])).tolist() == [
+        False, False, True, False, True, True, True, False, False, False]
+    assert [r["start"] for r in lab.sure_starts()] == [102.0, 120.0]
+
+
+def test_aprende_de_lo_que_corrige_el_usuario(md):
+    starts = fake_match(md)
+    d = model.load(md)
+    n = len(model.training_set(d))
+    (md / "review.json").write_text(json.dumps({f"{s:.2f}": {"verdict": "ok", "start": s - .15, "end": s + 7} for s in starts[:6]}))
+    d = model.load(md)
+    base = model.training_set(d)
+    assert len(base) == n + 1 and base[-1].key == model.key(md.id, "revisiones") and base[-1].ys.sum() >= 6
+    assert all(t.key != md.id for t in base)
+    (md / "review.json").write_text("{a medias")
+    assert model.detect(md.id)
+
+
+def test_ruido_de_otra_pista():
+    h = pd.DataFrame({"t": np.arange(50.0), "z": np.full(50, 20.0)})
+    x = noisy(h, 1, 0.5, 0.8)
+    assert 60 < len(x) < 90 and (x.orig >= 0).sum() == 50 and x.t.is_monotonic_increasing
+    assert np.allclose(x[x.orig >= 0].t, h.t) and x[x.orig < 0].z.max() < 20
 
 
 def test_el_final_solo_se_acorta():

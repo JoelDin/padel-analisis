@@ -1,62 +1,67 @@
-"""Detección de puntos completa: en juego (cada 0,5 s) + golpes de saque + unión de saques repetidos.
+"""Del sonido y los jugadores a la lista de puntos.
 
-1. Un clasificador por instante da P(se está jugando) (`rallies.segment` lo convierte en segmentos).
-2. Un clasificador por golpe oído da P(este golpe es un saque): formación de saque, jugadores
-   quietos antes, silencio previo…
-3. Cada segmento se parte en los saques que tiene dentro (tras un silencio) y se descartan los
-   trozos que no empiezan en un saque (bola que se pasan entre puntos).
-4. Si la misma pareja vuelve a sacar desde el mismo lado, el saque anterior fue falta/let: se une.
+1. Un clasificador por instante da P(se está jugando) y otro por golpe oído da P(este golpe es un saque): formación
+   de saque, jugadores quietos antes, silencio previo, quién sube a la red después…
+2. `decode` busca el reparto de puntos más probable de todo el partido: cada punto empieza en un golpe (su saque) y
+   acaba en otro, y lo que queda dentro y fuera tiene que cuadrar con P(se está jugando). Se decide todo a la vez en
+   lugar de ir cortando por umbrales, así que un saque dudoso se acepta si lo de alrededor lo pide.
+3. Si la misma pareja vuelve a sacar enseguida desde el mismo lado, el saque anterior fue falta o let: se une.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
 
-from padel.events.features import player_frames
-from padel.events.rallies import SegParams, segment
+from padel.events.features import by_role, formation, player_frames, window_means
 from padel.events.serve import merge_repeated_serves
 
 HIT_MIN_Z = 5
+STRONG_Z = 10
+AWAY = 12.0             # s: huecos más largos que esto dan igual
 
 
-def _window_means(pf: pd.DataFrame, t: np.ndarray, a: float, b: float) -> pd.DataFrame:
-    tt = pf.index.to_numpy()
-    cols = list(pf.columns)
-    vals = pf.to_numpy(dtype=float)
-    ok = ~np.isnan(vals)
-    cs = np.vstack([np.zeros(len(cols)), np.cumsum(np.nan_to_num(vals), axis=0)])
-    cn = np.vstack([np.zeros(len(cols)), np.cumsum(ok, axis=0)])
-    lo, hi = np.searchsorted(tt, t + a), np.searchsorted(tt, t + b)
-    n = cn[hi] - cn[lo]
-    with np.errstate(invalid="ignore", divide="ignore"):
-        m = np.where(n > 0, (cs[hi] - cs[lo]) / n, np.nan)
-    return pd.DataFrame(m, columns=cols)
+def heard(hits: pd.DataFrame) -> pd.DataFrame:
+    return hits[hits.z >= HIT_MIN_Z].sort_values("t").reset_index(drop=True)
+
+
+def _silence(t: np.ndarray, strong: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Tiempo hasta el golpe fuerte anterior y el siguiente."""
+    if not len(strong):
+        return np.full(len(t), AWAY), np.full(len(t), AWAY)
+    i, j = np.searchsorted(strong, t - 0.02), np.searchsorted(strong, t + 0.02)
+    before = np.where(i > 0, t - strong[np.maximum(i - 1, 0)], AWAY)
+    after = np.where(j < len(strong), strong[np.minimum(j, len(strong) - 1)] - t, AWAY)
+    return before.clip(0, AWAY), after.clip(0, AWAY)
 
 
 def hit_features(hits: pd.DataFrame, players: pd.DataFrame, pf: pd.DataFrame | None = None) -> pd.DataFrame:
     """Rasgos de cada golpe oído para decidir si es un saque. Una fila por golpe con z >= HIT_MIN_Z."""
-    h = hits[hits.z >= HIT_MIN_Z].reset_index(drop=True)
-    ht, hz = h.t.to_numpy(), h.z.to_numpy()
+    h = heard(hits)
+    t, z = h.t.to_numpy(float), h.z.to_numpy(float)
     pf = player_frames(players) if pf is None else pf
-    n = len(ht)
-    idx = np.arange(n)
-    X = pd.DataFrame({
-        "t": ht, "z": hz,
-        "since": np.where(idx > 0, ht - np.roll(ht, 1), 30).clip(0, 30),
-        "since2": np.where(idx > 1, ht - np.roll(ht, 2), 30).clip(0, 30),
-        "until": np.where(idx < n - 1, np.roll(ht, -1) - ht, 30).clip(0, 30),
-        "z_next": np.where(idx < n - 1, np.roll(hz, -1), 0),
-        "n_next3": np.searchsorted(ht, ht + 3) - idx - 1,
-        "n_prev3": idx - np.searchsorted(ht, ht - 3),
-        "n_prev6": idx - np.searchsorted(ht, ht - 6),
-    })
-    for name, (a, b) in {"b": (-1.6, -0.1), "a": (0.2, 1.8), "bb": (-4.0, -1.6)}.items():
-        w = _window_means(pf, ht, a, b)
-        X = pd.concat([X, w.add_prefix(name + "_")], axis=1)
-    X["b_netmin"] = np.fmin(10 - X.b_near_front, X.b_far_front - 10)
-    X["b_netdiff"] = ((X.b_far_front - 10) - (10 - X.b_near_front)).abs()
-    return X
+    n, i = len(t), np.arange(len(t))
+    X = {"t": t, "z": z, "z_rel": z / pd.Series(z).rolling(41, center=True, min_periods=1).median().to_numpy()}
+    for k in (1, 2, 3):
+        gap, far = t[k:] - t[:-k], np.full(min(k, n), AWAY)
+        X[f"gap_prev{k}"], X[f"gap_next{k}"] = np.r_[far, gap].clip(0, AWAY), np.r_[gap, far].clip(0, AWAY)
+    X["z_prev"], X["z_next"] = np.r_[0.0, z][:n], np.r_[z[1:], 0.0][:n]
+    X["quiet_prev"], X["quiet_next"] = _silence(t, t[z >= STRONG_Z])
+    for w in (3, 6, 10):
+        X[f"n_prev{w}"], X[f"n_next{w}"] = i - np.searchsorted(t, t - w), np.searchsorted(t, t + w) - i - 1
+    parts, W = [pd.DataFrame(X)], {}
+    for name, (a, b) in {"b": (-1.0, -0.05), "bb": (-3, -1), "a": (0.3, 1.2), "aa": (1.2, 2.6)}.items():
+        W[name] = window_means(pf, t, a, b)
+        role, side = by_role(W[name])
+        near = side if name == "b" else near
+        parts.append(role.add_prefix(name + "_"))
+    before, moved = parts[1], {}
+    for name in ("a", "aa", "bb"):          # la pareja que sacaría, luego (el que saca sube a la red) y un poco antes
+        for c in ("f", "b"):
+            N, F = W[name]["N" + c], W[name]["F" + c]
+            moved[f"{name}_S0{c}"] = np.where(near, N, F) - before["b_S" + c]
+            moved[f"{name}_R0{c}"] = np.where(near, F, N) - before["b_R" + c]
+    return pd.concat([*parts, pd.DataFrame(moved, index=before.index), formation(pf, t)], axis=1)
 
 
 def serve_targets(rallies: list[dict], hf: pd.DataFrame) -> np.ndarray:
@@ -78,76 +83,103 @@ def serve_targets(rallies: list[dict], hf: pd.DataFrame) -> np.ndarray:
     return y
 
 
+def noisy(hits: pd.DataFrame, seed: int, keep: float, loud: float) -> pd.DataFrame:
+    """Los mismos golpes más otros sacados de otro rato, como si se oyera la pista de al lado: en muchas pistas no hay
+    silencio entre puntos y con partidos tranquilos no se aprende. `orig` es el número del golpe de verdad (−1: añadido)."""
+    h, rng = heard(hits), np.random.default_rng(seed)
+    if not len(h):
+        return h.assign(orig=np.zeros(0, int))
+    end = h.t.max() + 1.0
+    x = h[rng.random(len(h)) < keep]
+    x = x.assign(t=(x.t + end * rng.uniform(0.1, 0.9)) % end, z=np.maximum(x.z * loud * rng.uniform(0.6, 1.2, len(x)), HIT_MIN_Z), orig=-1)
+    return pd.concat([h.assign(orig=np.arange(len(h))), x]).sort_values("t", kind="stable").reset_index(drop=True)
+
+
 @dataclass
 class PointParams:
-    seg: SegParams = field(default_factory=SegParams)
-    serve_thr: float = 0.4        # P(saque) mínima
-    serve_gap: float = 1.5        # silencio mínimo antes de un saque dentro de un segmento
-    serve_cluster: float = 2.5    # candidatos más juntos que esto: el saque es el último
-    drop_no_serve: bool = False   # descartar segmentos sin ningún saque
+    bias: float = -0.1            # cuánto hay que creer que se juega (0 = P 0,5; más bajo = puntos más cortos)
+    cost: float = 0.0             # lo que cuesta abrir un punto: más alto, menos puntos
+    longest: float = 110.0        # s que puede durar un punto
+    pre: float = 0.15             # el inicio, justo antes del golpe de saque
+    post: float = 0.8             # el final, tras el último golpe
     merge_offset: float = 0.15    # ver merge_repeated_serves
-    max_fault_dur: float = 9.0    # ver merge_repeated_serves
-    lookback: float = 3.0         # buscar el saque hasta este tiempo antes del inicio del segmento
-    orphan_thr: float = 0.7       # saque muy claro fuera de todo segmento: punto corto (saque + resto)
-    orphan_chain: float = 2.5     # golpes encadenados tras ese saque (hueco máximo)
-    continue_gap: float = 0.0     # trozo sin saque unido al anterior si los golpes se encadenan así (0 = no)
+    max_fault_dur: float = 6.0    # ver merge_repeated_serves
+    max_wait: float = 16.0        # ver merge_repeated_serves
 
 
-def detect_points(t: np.ndarray, prob: np.ndarray, hits: pd.DataFrame, hf: pd.DataFrame, p_serve: np.ndarray,
-                  players: pd.DataFrame, p: PointParams = PointParams()) -> list[dict]:
-    ht = hits.loc[hits.z >= HIT_MIN_Z, "t"].to_numpy()
-    st = hf.t.to_numpy()
-    pieces = []
-    prev_b = -1e9
-    for a, b in segment(t, prob, hits, p.seg):
-        cand, lo, prev_b = [], max(a - p.lookback, prev_b + 0.5), b
-        # el saque puede quedar algo antes de donde el clasificador cree que empieza el punto
-        for i in np.flatnonzero((st >= lo) & (st <= b)):
-            prev = ht[ht < st[i] - 0.05]
-            gap = st[i] - prev[-1] if len(prev) else 99.0
-            if p_serve[i] >= p.serve_thr and (gap >= p.serve_gap or a - 0.5 <= st[i] <= a + 0.5):
-                if cand and st[i] - cand[-1] < p.serve_cluster:
-                    cand[-1] = st[i]
-                else:
-                    cand.append(st[i])
-        if not cand:
-            if not p.drop_no_serve:
-                pieces.append((a, b, False))
-            continue
-        if cand[0] > a + 0.5 and not p.drop_no_serve:
-            cand[0] = min(cand[0], a + p.seg.pre)        # el segmento empieza antes: mantener su inicio
-        for c, nxt in zip(cand, cand[1:] + [None]):
-            if nxt is None:
-                e = b
-            else:
-                hh = ht[(ht >= c) & (ht < nxt - 0.3)]
-                e = hh[-1] + p.seg.post if len(hh) else c + 1.0
-            pieces.append((float(c - p.seg.pre), float(e), True))
-    for i in np.flatnonzero(p_serve >= p.orphan_thr):
-        c = st[i]
-        if any(a - 1.0 <= c <= b for a, b, _ in pieces):
-            continue
-        e = c
-        for x in ht[ht > c]:
-            if x - e > p.orphan_chain:
-                break
-            e = x
-        pieces.append((float(c - p.seg.pre), float(e + p.seg.post), True))
-    pieces.sort()
-    # un trozo que no empieza en saque y al que se llega encadenando golpes es el mismo punto (globo,
-    # bola de pared… durante los que el clasificador cree que no se juega)
-    joined: list[list] = []
-    for a, b, serve in pieces:
-        if joined and not serve:
-            prev_end = joined[-1][1] - p.seg.post
-            chain = np.concatenate([[prev_end], ht[(ht > prev_end) & (ht < a + p.seg.pre + 0.05)], [a + p.seg.pre]])
-            if np.diff(chain).max(initial=0) <= p.continue_gap:
-                joined[-1][1] = max(joined[-1][1], b)
-                continue
-        joined.append([a, b])
-    out = merge_repeated_serves([(a, b) for a, b in joined], players, min_offset=p.merge_offset,
-                                max_fault_dur=p.max_fault_dur)
-    for d in out:   # P(saque) del mejor candidato al inicio: sin saque probablemente es parte del punto anterior
-        near = (st >= d["start"] - 0.5) & (st <= d["start"] + 1.0)
-        d["p_serve"] = float(p_serve[near].max()) if near.any() else 0.0
+def _logit(p: np.ndarray, eps: float) -> np.ndarray:
+    p = np.clip(p, eps, 1 - eps)
+    return np.log(p / (1 - p))
+
+
+def decode(t: np.ndarray, prob: np.ndarray, ht: np.ndarray, p_serve: np.ndarray, p: PointParams = PointParams()) -> list[tuple[int, int]]:
+    """Reparto de puntos más probable: pares (golpe de saque, último golpe). Programación dinámica sobre los golpes."""
+    n = len(ht)
+    if not n:
+        return []
+    serve = _logit(p_serve, 0.01)
+    # la rejilla va de medio en medio segundo y sus valores son casi repetidos: cada uno cuenta la mitad
+    play = np.r_[0, np.cumsum(_logit(prob, 0.02) * 0.5 + p.bias)]
+    at = lambda x: play[np.searchsorted(t, x)]
+    a, b = at(ht - 0.1), at(ht + p.post)
+    best, back = np.zeros(n + 1), np.full(n + 1, -1)          # best[j]: lo mejor con los j primeros golpes
+    for j in range(1, n + 1):
+        lo = np.searchsorted(ht, ht[j - 1] - p.longest)
+        v = best[lo:j] + serve[lo:j] - a[lo:j]
+        k = int(np.argmax(v))
+        best[j], value = best[j - 1], v[k] + b[j - 1] - p.cost
+        if value > best[j]:
+            best[j], back[j] = value, lo + k
+    out, j = [], n
+    while j > 0:
+        if back[j] < 0:
+            j -= 1
+        else:
+            out.append((int(back[j]), j - 1))
+            j = back[j]
+    return out[::-1]
+
+
+class Certainty:
+    """P(hay un punto que empieza y acaba más o menos aquí), sumando todos los repartos posibles y no solo el mejor:
+    si hay otros casi igual de buenos (dos puntos en vez de uno, otro final…), baja."""
+
+    def __init__(self, t: np.ndarray, prob: np.ndarray, ht: np.ndarray, p_serve: np.ndarray, p: PointParams = PointParams()):
+        self.ht, self.p, n = ht, p, len(ht)
+        play = np.r_[0, np.cumsum(_logit(prob, 0.02) * 0.5 + p.bias)]
+        at = lambda x: play[np.searchsorted(t, x)]
+        self.open, self.close = _logit(p_serve, 0.01) - at(ht - 0.1) - p.cost, at(ht + p.post)
+        self.hi = np.searchsorted(ht, ht + p.longest, side="right")
+        lo = np.searchsorted(ht, ht - p.longest)
+        self.before, self.after = np.zeros(n + 1), np.zeros(n + 1)     # log de la suma de los repartos hasta / desde aquí
+        for j in range(1, n + 1):
+            k = slice(lo[j - 1], j)
+            self.before[j] = np.logaddexp(self.before[j - 1], np.logaddexp.reduce(self.before[k] + self.open[k]) + self.close[j - 1])
+        for i in range(n - 1, -1, -1):
+            v = self.after[i + 1:self.hi[i] + 1] + self.close[i:self.hi[i]]
+            self.after[i] = np.logaddexp(self.after[i + 1], np.logaddexp.reduce(v) + self.open[i])
+
+    def __call__(self, start: float, end: float, near_start: float = 1.5, near_end: float = 3.0) -> float:
+        total = -np.inf
+        for i in np.flatnonzero(np.abs(self.ht - self.p.pre - start) <= near_start):
+            j = np.arange(i, self.hi[i])
+            j = j[np.abs(self.ht[j] + self.p.post - end) <= near_end]
+            if len(j):
+                total = np.logaddexp(total, self.before[i] + self.open[i] + np.logaddexp.reduce(self.close[j] + self.after[j + 1]))
+        return float(np.exp(min(total - self.before[-1], 0.0)))
+
+
+def detect_points(t: np.ndarray, prob: np.ndarray, hf: pd.DataFrame, p_serve: np.ndarray, players: pd.DataFrame,
+                  p: PointParams = PointParams()) -> list[dict]:
+    ht = hf.t.to_numpy()
+    pairs = decode(t, prob, ht, p_serve, p)
+    # sin pisar el saque siguiente
+    ends = [min(ht[j] + p.post, ht[k] - p.pre) for (_, j), (k, _) in zip(pairs, pairs[1:])] + [ht[j] + p.post for _, j in pairs[-1:]]
+    out = merge_repeated_serves([(float(ht[i] - p.pre), float(e)) for (i, _), e in zip(pairs, ends)], players,
+                                min_offset=p.merge_offset, max_fault_dur=p.max_fault_dur, max_wait=p.max_wait)
+    serve = {float(ht[i] - p.pre): float(p_serve[i]) for i, _ in pairs}
+    sure = Certainty(t, prob, ht, p_serve, p)
+    for d in out:
+        d["p_serve"] = max(serve[d["start"]], serve[d["own_start"]])
+        d["p_ok"] = sure(d["own_start"], d["end"])
     return out
