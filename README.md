@@ -84,19 +84,19 @@ El resumen de cada partido dice siempre qué toca ahora.
 
 | Parte | Resultado medido |
 |---|---|
-| **Encontrar los puntos** | 310 de 318 (97 %) en partidos que no había visto, con 10 de más |
-| **Dónde empieza y acaba cada uno** | En el 91 % de los puntos está todo en su sitio: el inicio a menos de 1,5 s y el final a menos de 3 s |
-| **Saber de cuáles dudar** | Pregunta por 1 de cada 10 puntos en el partido más claro y por 1 de cada 3 en los más difíciles; de los que pregunta, 1 de cada 4 tiene algo que corregir; de los demás, el 94 % está bien del todo. También pregunta si ve jugar un rato, o un saque suelto, y no ha encontrado el punto |
+| **Encontrar los puntos** | 337 de 343 (98 %) en partidos que no había visto, con 7 de más |
+| **Dónde empieza y acaba cada uno** | En el 93 % de los puntos está todo en su sitio: el inicio a menos de 1,5 s y el final a menos de 3 s |
+| **Saber de cuáles dudar** | Pregunta por 1 de cada 10 puntos en el partido más claro y por 1 de cada 3 en los más difíciles; de los que pregunta, 1 de cada 6 tiene algo que corregir; de los demás, el 95 % está bien del todo. También pregunta si ve jugar un rato, o un saque suelto, y no ha encontrado el punto |
 | **Reconocer la pista** | De 27 cámaras probadas, 13 solas y bien; en el resto no se lo inventa: pide marcarla (pasa sobre todo a contraluz, cuando la cinta de la red no se distingue del fondo). Después se añadió el gran angular: de dos cámaras así, una encaja clavada y en la otra hay hasta 1 m de error cerca de la cámara |
 | **Marcador** | Cuadra en 99 de 100 puntos con los ganadores dichos a mano. Con la mitad sin responder, acierta el 67 % |
 | **Proponer quién ganó, por la bola** | 57 %: todavía no sirve para fiarse. El detector de bola no viene incluido: hay que entrenarlo |
 
-Los puntos se han medido con seis partidos en dos pistas (uno etiquetado entero y trozos de los otros cinco),
+Los puntos se han medido con ocho partidos en dos pistas (uno etiquetado entero y trozos de los otros siete),
 analizando cada uno con lo aprendido solo de los demás: es lo que pasa al meter un vídeo nuevo. En la pista más
-ruidosa, donde se oye la de al lado, acierta menos (84 % del todo bien) que en la tranquila (95 %). Los ajustes
-finos se eligieron con estos mismos partidos, así que en uno nuevo puede salir algo peor. En un séptimo partido
-grabado con ojo de pez, del que no ha aprendido nada, encontró los 24 puntos, 22 del todo bien y con 2 de más
-(partió un punto de minuto y medio en tres), aunque la forma de ver a los jugadores se mejoró mirando ese vídeo.
+ruidosa, donde se oye la de al lado, acierta menos (88 % del todo bien) que en la tranquila (96 %). Los ajustes
+finos se eligieron con estos mismos partidos, así que en uno nuevo puede salir algo peor. En un noveno partido
+grabado con ojo de pez, del que no ha aprendido nada, encontró los 24 puntos, 22 del todo bien y ninguno de más,
+aunque la forma de ver a los jugadores se mejoró mirando ese vídeo.
 Lo que corriges al revisar se usa para aprender, así que los siguientes partidos salen mejor.
 
 ### Lo que falta

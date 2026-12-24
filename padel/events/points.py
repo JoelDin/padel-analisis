@@ -112,7 +112,9 @@ def noisy(hits: pd.DataFrame, seed: int, keep: float, loud: float) -> pd.DataFra
 
 @dataclass
 class PointParams:
-    bias: float = -0.1            # cuánto hay que creer que se juega (0 = P 0,5; más bajo = puntos más cortos)
+    bias: float = -0.067          # cuánto hay que creer que se juega (0 = P 0,5; más bajo = puntos más cortos)
+    play: float = 1 / 3           # cuánto cuenta cada medio segundo de «se está jugando»: uno y el siguiente dicen casi lo
+    # mismo, y contados enteros un rato de peloteo pesaba más que no haber visto ningún saque
     cost: float = 0.0             # lo que cuesta abrir un punto: más alto, menos puntos
     longest: float = 110.0        # s que puede durar un punto
     pre: float = 0.15             # el inicio, justo antes del golpe de saque
@@ -134,8 +136,7 @@ def decode(t: np.ndarray, prob: np.ndarray, ht: np.ndarray, p_serve: np.ndarray,
     if not n:
         return []
     serve = _logit(p_serve, 0.01)
-    # la rejilla va de medio en medio segundo y sus valores son casi repetidos: cada uno cuenta la mitad
-    play = np.r_[0, np.cumsum(_logit(prob, 0.02) * 0.5 + p.bias)]
+    play = np.r_[0, np.cumsum(_logit(prob, 0.02) * p.play + p.bias)]
     at = lambda x: play[np.searchsorted(t, x)]
     a, b = at(ht - 0.1), at(ht + p.post)
     best, back = np.zeros(n + 1), np.full(n + 1, -1)          # best[j]: lo mejor con los j primeros golpes
@@ -160,14 +161,14 @@ class Certainty:
     """P(hay un punto que empieza y acaba más o menos aquí), sumando todos los repartos posibles y no solo el mejor:
     si hay otros casi igual de buenos (dos puntos en vez de uno, otro final…), baja.
 
-    `play_t` y `serve_t` dicen cuánto se rebaja cada prueba. «Se está jugando» se mira cada medio segundo y un rato y
-    el siguiente dicen casi lo mismo: contados como pruebas sueltas, un punto largo salía dudoso y uno sin saque claro,
-    seguro. Con (3, 0.7) los puntos mal puestos quedan bastante mejor separados (scripts/eval_points.py)."""
+    `play_t` y `serve_t` dicen cuánto se rebaja cada prueba (más alto, menos cuenta). Para saber de qué puntos dudar, lo
+    de que se juega tiene que contar aún menos que al repartir, y el saque más: si no, un punto largo sale dudoso y uno
+    sin saque claro, seguro. Con (2, 0.7) los mal puestos quedan bastante mejor separados (scripts/eval_points.py)."""
 
     def __init__(self, t: np.ndarray, prob: np.ndarray, ht: np.ndarray, p_serve: np.ndarray, p: PointParams = PointParams(),
                  play_t: float = 1.0, serve_t: float = 1.0):
         self.ht, self.p, n = ht, p, len(ht)
-        play = np.r_[0, np.cumsum((_logit(prob, 0.02) * 0.5 + p.bias) / play_t)]
+        play = np.r_[0, np.cumsum((_logit(prob, 0.02) * p.play + p.bias) / play_t)]
         at = lambda x: play[np.searchsorted(t, x)]
         self.open, self.close = (_logit(p_serve, 0.01) - p.cost) / serve_t - at(ht - 0.1), at(ht + p.post)
         self.hi = np.searchsorted(ht, ht + p.longest, side="right")
@@ -216,7 +217,7 @@ def detect_points(t: np.ndarray, prob: np.ndarray, hf: pd.DataFrame, p_serve: np
     out = merge_repeated_serves([(float(ht[i] - p.pre), float(e)) for (i, _), e in zip(pairs, ends)], players,
                                 min_offset=p.merge_offset, max_fault_dur=p.max_fault_dur, max_wait=p.max_wait)
     serve = {float(ht[i] - p.pre): float(p_serve[i]) for i, _ in pairs}
-    sure = Certainty(t, prob, ht, p_serve, p, play_t=3.0, serve_t=0.7)
+    sure = Certainty(t, prob, ht, p_serve, p, play_t=2.0, serve_t=0.7)
     for d in out:
         d["p_serve"] = max(serve[d["start"]], serve[d["own_start"]])
         d["p_ok"] = sure(d["own_start"], d["end"])
@@ -241,7 +242,7 @@ def missed(t: np.ndarray, prob: np.ndarray, pts: list[dict], ht: np.ndarray, p_s
       sepa cuál de dos o tres golpes seguidos (el bote, el saque, el resto) lo empieza. Si se vuelve a sacar antes de
       `second` s era un primer saque fallado, y no falta nada."""
     out = []
-    total = np.r_[0, np.cumsum(Certainty(t, prob, ht, p_serve).starts())]
+    total = np.r_[0, np.cumsum(Certainty(t, prob, ht, p_serve, play_t=2 / 3).starts())]     # para preguntar basta con menos
     around = total[np.searchsorted(ht, ht + 0.65, side="right")] - total[np.searchsorted(ht, ht - 0.65)]
     serves = (p_serve >= clear) | (around >= likely)
     for a, b in zip(pts, pts[1:]):

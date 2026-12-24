@@ -395,8 +395,8 @@ def test_lo_seguro_que_es_un_punto():
     assert Certainty(t, prob, np.zeros(0), np.zeros(0))(1.0, 2.0) == 0
     # rebajando la prueba de «se está jugando» manda más haber visto el saque
     dim = np.where(serve > .9, .1, serve)
-    assert Certainty(t, prob, ht, dim)(4.85, 8.2) > .95 > .75 > Certainty(t, prob, ht, dim, play_t=3, serve_t=.7)(4.85, 8.2)
-    assert Certainty(t, prob, ht, serve, play_t=3, serve_t=.7)(4.85, 8.2) > .95
+    assert Certainty(t, prob, ht, dim)(4.85, 8.2) > .95 > .75 > Certainty(t, prob, ht, dim, play_t=2, serve_t=.7)(4.85, 8.2)
+    assert Certainty(t, prob, ht, serve, play_t=2, serve_t=.7)(4.85, 8.2) > .95
 
 
 def test_da_igual_donde_este_el_fondo():
