@@ -101,9 +101,9 @@ class PointParams:
     cost: float = 0.0             # lo que cuesta abrir un punto: más alto, menos puntos
     longest: float = 110.0        # s que puede durar un punto
     pre: float = 0.15             # el inicio, justo antes del golpe de saque
-    post: float = 0.8             # el final, tras el último golpe
+    post: float = 1.0             # el final, tras el último golpe
     merge_offset: float = 0.15    # ver merge_repeated_serves
-    max_fault_dur: float = 6.0    # ver merge_repeated_serves
+    max_fault_dur: float = 7.5    # ver merge_repeated_serves
     max_wait: float = 16.0        # ver merge_repeated_serves
 
 

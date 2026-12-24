@@ -12,7 +12,12 @@ nadie ha confirmado (ver labels.py) no cuentan ni a favor ni en contra.
 """
 import argparse
 import multiprocessing as mp
+import os
 from pathlib import Path
+
+# van 4 procesos a la vez: con un hilo por núcleo cada uno se estorban, y mucho si el ordenador está con otra cosa
+os.environ.setdefault("OMP_NUM_THREADS", str(max(1, (os.cpu_count() or 4) // 4)))
+os.environ.setdefault("OMP_WAIT_POLICY", "passive")
 
 import numpy as np
 
@@ -20,7 +25,8 @@ from padel.config import MatchDir
 from padel.events import model as M
 from padel.events.labels import Labels, from_file
 from padel.events.points import PointParams, detect_points
-from padel.events.rallies import evaluate
+from padel.events.rallies import _iou, evaluate
+from padel.review import UNSURE
 
 START_S, END_S, BLOCKS, INF = 1.5, 3.0, 4, float("inf")
 DATA: dict[str, M.MatchData] = {}
@@ -39,7 +45,11 @@ def load(a: tuple[str, Path | None]) -> tuple[str, M.MatchData, list[M.Train]]:
 def score(pts: list[dict], lab: Labels) -> dict:
     inside = lambda p: any(a <= (p["start"] + p["end"]) / 2 <= b for a, b in lab.spans)
     T, P = lab.rallies, [p for p in pts if inside(p)]
-    e = evaluate([(p["start"], p["end"]) for p in P], [(r["start"], r["end"]) for r in T])
+    spans = [(p["start"], p["end"]) for p in P]
+    # con falta de primer saque vale el punto desde cualquiera de los dos saques: cada uno se empareja por donde mejor casa
+    tries = [[(a, r["end"]) for a in (r["start"], r.get("second")) if a is not None] for r in T]
+    e = evaluate(spans, [max(c, key=lambda x: max((_iou(q, x) for q in spans), default=0.0)) for c in tries])
+    good = set()
     out = {"n": len(T), "tp": e["tp"], "extra": len(e["false"]), "start": 0, "end": 0, "good": 0, "bad": []}
     out["bad"] += [f"falta {a:.0f}–{b:.0f}" for a, b in e["missed"]] + [f"sobra {a:.0f}–{b:.0f}" for a, b in e["false"]]
     for i, j in e["matches"]:
@@ -49,9 +59,14 @@ def score(pts: list[dict], lab: Labels) -> dict:
         ds, de = min(near, key=abs) if r.get("start_ok", True) else 0.0, p["end"] - r["end"] if r.get("end_ok", True) else 0.0
         out["start"] += abs(ds) > START_S
         out["end"] += abs(de) > END_S
-        out["good"] += abs(ds) <= START_S and abs(de) <= END_S
+        if abs(ds) <= START_S and abs(de) <= END_S:
+            out["good"] += 1
+            good.add(i)
         if abs(ds) > START_S or abs(de) > END_S:
             out["bad"].append(f"{r['start']:.0f}: inicio {ds:+.1f} final {de:+.1f}")
+    # puntos por los que la revisión preguntaría, y qué tal están los demás
+    doubt = {i for i, p in enumerate(P) if p.get("p_ok", 1.0) < UNSURE}
+    out |= {"pts": len(P), "asked": len(doubt), "caught": len(doubt - good), "quiet_good": len(good - doubt)}
     return out
 
 
@@ -106,14 +121,18 @@ def main():
                       f"final mal {s['end']}, bien del todo {s['good']}/{s['n']}", flush=True)
                 if o.detalle:
                     print("     " + "; ".join(s["bad"]))
-                t = total.setdefault(name, [0, 0, 0, 0])
-                for i, c in enumerate(("n", "tp", "extra", "good")):
-                    t[i] += s[c]
+                t = total.setdefault(name, dict.fromkeys(("n", "tp", "extra", "good", "pts", "asked", "caught", "quiet_good"), 0))
+                for c in t:
+                    t[c] += s[c]
             if o.guardar:
                 o.guardar.mkdir(exist_ok=True)
                 np.savez(o.guardar / f"{vid[:8]}_{'solo' if 'visto' in name else 'propio'}.npz", prob=part[0][2], p_serve=part[0][3])
-    for name, (n, tp, extra, good) in total.items():
-        print(f"TOTAL {name}: {tp}/{n} encontrados, {extra} de más, bien del todo {good}/{n} ({good / n:.0%})")
+    for name, t in total.items():
+        print(f"TOTAL {name}: {t['tp']}/{t['n']} encontrados, {t['extra']} de más, "
+              f"bien del todo {t['good']}/{t['n']} ({t['good'] / t['n']:.0%})")
+        rest = t["pts"] - t["asked"]
+        print(f"      preguntaría por {t['asked']} de {t['pts']} ({t['caught']} con algo mal); de los otros {rest}, "
+              f"bien del todo {t['quiet_good']} ({t['quiet_good'] / max(rest, 1):.0%})")
 
 
 if __name__ == "__main__":
