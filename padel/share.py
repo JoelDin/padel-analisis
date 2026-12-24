@@ -109,7 +109,9 @@ def _open(src) -> tuple[zipfile.ZipFile, dict, zipfile.ZipFile | None]:
         if info.get("app") != "padel-recortes":
             raise bad
     except (zipfile.BadZipFile, zlib.error, KeyError, AttributeError, ValueError, RuntimeError, EOFError):
-        raise bad
+        with open(src, "rb") as f:
+            cut = b"datos.zip" in f.read(64)          # empieza como un .padel, pero no está entero
+        raise ValueError("ese fichero está incompleto o dañado: vuelve a descargarlo o a exportar el partido") if cut else bad
     if info.get("format", 0) > FORMAT:
         raise ValueError("ese partido se exportó con una versión más nueva de la aplicación: actualízala")
     if sum(i.file_size for i in z.infolist()) > MAX_DATA:
@@ -220,9 +222,16 @@ def _join(mine: dict, theirs: dict, base: dict) -> dict:
     return {**mine, **{k: v for k, v in theirs.items() if k not in mine or k not in base or base[k] != v}}
 
 
-def _join_labels(mine: list[dict], theirs: list[dict], base: list[dict]) -> list[dict]:
+def _known(base: dict, last: dict, mine: dict, theirs: dict) -> dict:
+    """`base` es lo último que recibieron ellos y `last` lo último que nos llegó de ellos. Lo que sigue igual que
+    entonces tampoco lo han tocado, aunque no esté en su base: si aquí se ha cambiado después, no hay que deshacerlo."""
+    return {**base, **{k: v for k, v in last.items() if theirs.get(k) == v and (k not in mine or mine[k] != base.get(k))}}
+
+
+def _join_labels(mine: list[dict], theirs: list[dict], base: list[dict], last: list[dict]) -> list[dict]:
     """Lo mismo con los puntos etiquetados a mano, que además se pueden mover o borrar y no se pueden repetir."""
-    M, T, B = ({f"{r['start']:.2f}": r for r in x} for x in (mine, theirs, base))
+    M, T, B, L = ({f"{r['start']:.2f}": r for r in x} for x in (mine, theirs, base, last))
+    B = _known(B, L, M, T)
     out = {k: r for k, r in M.items() if k in T or B.get(k) != r}
     for k, r in T.items():
         if k in M:
@@ -233,9 +242,8 @@ def _join_labels(mine: list[dict], theirs: list[dict], base: list[dict]) -> list
     return sorted(out.values(), key=lambda r: r["start"])
 
 
-def _base(docs: dict) -> tuple[dict, Match]:
+def _base(b: dict) -> tuple[dict, Match]:
     """Cómo estaba el partido cuando salió de aquí. Si no se sabe, vacío: lo que fuera sigue sin rellenar no cuenta."""
-    b = docs[BASE]
     try:
         was = Match.model_validate({**b.get("match.json", {}), "video": ""})
         rows = b.get("labels.json", {}).get("rallies", [])
@@ -252,16 +260,23 @@ def _merge(md: MatchDir, m: Match, docs: dict) -> int:
     respuestas cambian."""
     from padel import library
 
-    here, (base, was) = md.match, _base(docs)
+    try:
+        got = json.loads((md / BASE).read_text())
+    except (OSError, ValueError):             # nunca se ha traído nada, o no se puede leer: no se sabe qué era
+        got = {}
+    here, (base, was), (last, then) = md.match, _base(docs[BASE]), _base(got)
     dump = lambda x: x.model_dump(mode="json", exclude={"video", "title", "teams"})
-    mine, theirs, before = dump(here), dump(m), dump(was)
+    mine, theirs = dump(here), dump(m)
+    before = _known(dump(was), dump(then) if last else {}, mine, theirs)
     new = {f: theirs[f] if theirs[f] != before[f] else mine[f] for f in mine}
     ok = set(m.teams) == {"A", "B"} and all(len(v) == 2 and all(v) for v in m.teams.values())
-    teams = m.teams if ok and m.teams != was.teams else here.teams
+    names = lambda x: {"teams": x.teams, "title": x.title}
+    old_names = _known(names(was), names(then) if last else {}, names(here), names(m))
+    teams = m.teams if ok and m.teams != old_names["teams"] else here.teams
     read = lambda f: json.loads((md / f).read_text()) if (md / f).exists() else {}
     for f in ("review.json", "winners.json", "identity/names.json", "labels.json"):
         read(f)                               # si algo de aquí está dañado, que se sepa antes de tocar nada
-    ren, ren0 = library.renames(m.teams, teams), library.renames(was.teams, teams)      # los nombres de fuera, como quedan
+    ren, ren0, ren1 = (library.renames(x.teams, teams) for x in (m, was, then))      # los nombres de fuera, como quedan
     ren_all = {**library.rename_players(md, here.teams, teams), **ren}
     for f in ("drive_by_set", "first_servers_by_set"):
         new[f] = [{t: ren_all.get(n, n) for t, n in d.items()} for d in new[f]]
@@ -269,7 +284,8 @@ def _merge(md: MatchDir, m: Match, docs: dict) -> int:
     changed = 0
     for f, named in (("review.json", _rename), ("winners.json", _rename), ("identity/names.json", _rename_looks)):
         old = read(f)
-        out = _join(old, named(docs[f], ren), named(base.get(f, {}), ren0))
+        new_, base_, last_ = named(docs[f], ren), named(base.get(f, {}), ren0), named(last.get(f, {}), ren1)
+        out = _join(old, new_, _known(base_, last_, old, new_))
         if out != old:
             (md / f).parent.mkdir(exist_ok=True)
             write_atomic(md / f, json.dumps(out, indent=1, ensure_ascii=False))
@@ -277,10 +293,11 @@ def _merge(md: MatchDir, m: Match, docs: dict) -> int:
     if "rallies" in docs["labels.json"]:
         old = read("labels.json")
         rows = lambda d, r: list(_rename(dict(enumerate(d.get("rallies", []))), r).values())
-        out = _join_labels(old.get("rallies", []), rows(docs["labels.json"], ren), rows(base.get("labels.json", {}), ren0))
+        out = _join_labels(old.get("rallies", []), rows(docs["labels.json"], ren), rows(base.get("labels.json", {}), ren0),
+                           rows(last.get("labels.json", {}), ren1))
         if out != old.get("rallies", []):
             write_atomic(md / "labels.json", json.dumps({**old, "rallies": out}, indent=1, ensure_ascii=False))
-    title = m.title if base and m.title and m.title != was.title else here.title or m.title
+    title = m.title if base and m.title and m.title != old_names["title"] else here.title or m.title
     md.save_match(Match.model_validate({**new, "teams": teams, "video": here.video, "title": title}))
     _save_base(md.root, m, docs)
     return changed

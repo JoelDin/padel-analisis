@@ -39,7 +39,7 @@ def _json(path: Path, default):
 
 # ── fichas ──────────────────────────────────────────────────────────
 def match_date(md: MatchDir, m: Match) -> str | None:
-    """Fecha de la grabación: la del nombre del vídeo (DJI_20260817…), la de la carpeta o la del archivo."""
+    """Fecha de la grabación: la del nombre del vídeo (DJI_20260103…), la de la carpeta o la del archivo."""
     try:
         v = parts(m.video)[0]
     except FileNotFoundError:
@@ -446,7 +446,7 @@ def system() -> dict:
     pb = []
     for exe in ("ffmpeg", "ffprobe"):
         if not shutil.which(exe):
-            pb.append({"level": "error", "text": f"Falta {exe}: instálalo con «sudo dnf install ffmpeg»."})
+            pb.append({"level": "error", "text": f"Falta {exe}: instálalo con «sudo dnf install ffmpeg» (en Ubuntu o Debian, «sudo apt install ffmpeg»)."})
     if not _gpu():
         pb.append({"level": "aviso", "text": "No se ve una tarjeta NVIDIA: el análisis irá muy lento."})
     if u.free < 8e9:

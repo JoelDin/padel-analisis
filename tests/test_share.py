@@ -68,3 +68,54 @@ def test_ficheros_malos(web, data):
     md = MatchDir(r["id"])
     assert md.root.parent == data and [p.name for p in md.root.iterdir()] == ["match.json"]
     assert not (data.parent / "fuera.txt").exists() and not (data.parent.parent / "fuera.txt").exists()
+
+
+def test_fichero_a_medias(web, data):
+    full()
+    f = web.get("/m/p1/export").content
+    r = web.post("/api/import", content=f[:len(f) // 2])
+    assert r.status_code == 422 and "incompleto" in r.json()["detail"]
+
+
+def test_lo_cambiado_aqui_despues_de_importar_no_se_deshace(web, data):
+    """Fuera se responde y se trae dos veces; entre medias, lo que ya había venido se corrige aquí."""
+    md = full()
+    out = web.get("/m/p1/export").content
+    here = md.root
+    away = data / "fuera"
+    here.rename(data / ".aqui")                   # el otro sitio: el mismo partido, importado
+    web.post("/api/import", content=out)
+    here.rename(away)
+    ans = lambda **kw: {**kw, "end": 40.0}
+    W = lambda d: json.loads((d / "winners.json").read_text())
+
+    def swap(to):                                 # solo uno de los dos sitios está puesto a la vez
+        a, b = (away, data / ".aqui") if to == "fuera" else (data / ".aqui", away)
+        if here.exists():
+            here.rename(b)
+        a.rename(here)
+    swap("fuera")
+    web.put("/m/p1/winner/30.00", json=ans(winner="A"))
+    web.post("/m/p1/title", json={"title": "De fuera"})
+    one = web.get("/m/p1/export").content
+    swap("aqui")
+    web.post("/api/import", content=one)
+    assert W(here)["30.00"]["winner"] == "A" and md.match.title == "De fuera"
+    web.put("/m/p1/winner/30.00", json=ans(winner="B"))          # aquí se corrige lo que vino
+    web.post("/m/p1/title", json={"title": "De aquí"})
+    swap("fuera")
+    web.put("/m/p1/winner/10.00", json={"winner": "B", "end": 20.0})
+    two = web.get("/m/p1/export").content
+    swap("aqui")
+    web.post("/api/import", content=two)
+    assert W(here)["30.00"]["winner"] == "B" and W(here)["10.00"]["winner"] == "B" and md.match.title == "De aquí"
+    # y si fuera, ya con lo de aquí, se vuelve a poner como estaba, eso sí es un cambio de fuera
+    three = web.get("/m/p1/export").content
+    swap("fuera")
+    web.post("/api/import", content=three)
+    assert W(here)["30.00"]["winner"] == "B" and md.match.title == "De aquí"
+    web.put("/m/p1/winner/30.00", json=ans(winner="A"))
+    four = web.get("/m/p1/export").content
+    swap("aqui")
+    web.post("/api/import", content=four)
+    assert W(here)["30.00"]["winner"] == "A"

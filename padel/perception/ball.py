@@ -222,7 +222,7 @@ def train(video_ids: list[str], epochs: int = 40, val_frac: float = 0.2, seed: i
 
 def load_model(path: Path = MODEL_PATH, device=None) -> BallNet:
     if not Path(path).exists():
-        raise FileNotFoundError(f"falta el detector de bola ({path}): etiqueta la bola en unos clips (pestaña Bola) y "
+        raise FileNotFoundError(f"falta el detector de bola ({path}): etiqueta la bola en unos clips (Avanzado → Enseñar dónde está la bola) y "
                                 "entrénalo con «padel ball-train». Todo lo demás funciona sin él")
     device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
     m = BallNet().to(device)

@@ -48,7 +48,7 @@ class Match(BaseModel):
     first_servers_by_set: list[dict[str, str]] = Field(default_factory=list)  # quién saca el 1er juego de cada pareja en cada set
     set_times: list[tuple[float | None, float | None]] = Field(default_factory=list)  # (inicio, fin) de cada set (s)
     start_time: float = 0.0                             # segundo en que empieza el partido de verdad
-    known_result: list[tuple[int, int]] | None = None   # p.ej. [(7,6),(6,7),(7,5)] para validar
+    known_result: list[tuple[int, int]] | None = None   # p.ej. [(6,4),(3,6),(6,2)] para validar
     non_scoring: list[tuple[float, float]] = Field(default_factory=list)  # tramos jugados que no cuentan (peloteo, sorteo del saque)
 
 

@@ -261,7 +261,7 @@ def _bola(md: MatchDir, redo: bool, log) -> str:
 
     if (md / "ball" / "clips.json").exists():      # aunque se pida rehacer: los clips ya etiquetados no se pisan
         return "ya preparados"
-    return f"{len(make_clips(md, n=40))} clips listos en la pestaña Bola"
+    return f"{len(make_clips(md, n=40))} clips listos en Avanzado → Enseñar dónde está la bola"
 
 
 def _video(md: MatchDir, redo: bool, log) -> str:

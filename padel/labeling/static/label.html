@@ -290,6 +290,7 @@ function buildCal() {
     `<div class="pt" data-n="${n}"><span>${n.replaceAll('_', ' ')}</span><span>${info.court_points[n].join(', ')} m</span></div>`).join('');
   document.querySelectorAll('.pt').forEach(d => d.onclick = () => { calCur = d.dataset.n; drawCal(); });
 }
+document.getElementById('calbtn').hidden = document.documentElement.dataset.mode === 'web';      // allí la pista no se puede cambiar
 document.getElementById('calbtn').onclick = () => {
   calOn = !calOn; v.pause();
   document.getElementById('calpanel').classList.toggle('on', calOn);

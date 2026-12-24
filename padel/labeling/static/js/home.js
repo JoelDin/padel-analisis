@@ -41,7 +41,7 @@ const welcome = html`<h2 style="font-size:22px">Así funciona</h2><div class="in
   ['La aplicación encuentra los puntos', 'Quita los descansos y los paseos a por la bola. Tarda un buen rato, pero lo hace sola.'],
   ['Tú dices quién ganó cada uno', 'Con una tecla por punto. A cambio tienes el vídeo con marcador y las estadísticas de cada jugador.']].map(([t, x], i) => html`<div class="card">${STEP_ART[i]}<div class="tx"><h3>${t}</h3><p class="muted">${x}</p></div></div>`)}</div>
   <div><button class="btn main big" data-new>${icon('plus')}Crear el primer partido</button></div>`;
-const webWelcome = html`<h2 style="font-size:22px">Así funciona</h2><div class="intro">${[['El vídeo se analiza en el ordenador', html`Con el <a href="https://github.com/JoelDin/padel-recortes" target="_blank" rel="noopener">programa para el ordenador</a>, que encuentra los puntos.`],
+const webWelcome = html`<h2 style="font-size:22px">Así funciona</h2><div class="intro">${[['El vídeo se analiza en el ordenador', html`Con el <a href="https://github.com/JoelDin/padel-analisis" target="_blank" rel="noopener">programa para el ordenador</a>, que encuentra los puntos.`],
   ['Exportas el partido', 'Sale un archivo .padel que pesa poco. Pásalo a donde quieras seguir.'],
   ['Lo revisas aquí', 'Dices quién ganó cada punto y ves las estadísticas, también desde el móvil. Nada se sube a internet.']].map(([t, x], i) => html`<div class="card">${STEP_ART[[1, 0, 2][i]]}<div class="tx"><h3>${t}</h3><p class="muted">${x}</p></div></div>`)}</div>
   <div class="row wrap"><button class="btn main big" data-new>${icon('folder')}Abrir un partido</button><button class="btn big" data-demo>${icon('play')}Probar con un partido de ejemplo</button></div>`;

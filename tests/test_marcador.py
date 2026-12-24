@@ -432,7 +432,7 @@ def test_pdf_for_any_match(tmp_path):
     long = {"A": ["Maximiliano <Fernández> & Cía", "Bruno"], "B": ["Bartolomé García-Peña de la Vega", "Bruno"]}
     for i, (P, m) in enumerate((_stats(), _stats(2), _stats(noted=False), _stats(teams=long))):
         out = tmp_path / f"{i}.pdf"
-        build_pdf(compute(P, m), m, out, "20261031_x", set_label(P))
+        build_pdf(compute(P, m), m, out, "20260103_x", set_label(P))
         assert out.read_bytes().startswith(b"%PDF")
     with pytest.raises(ValueError, match="ningún punto"):
         build_pdf(compute([], m), m, tmp_path / "no.pdf", "x")

@@ -16,7 +16,7 @@ def ingest(video: Path, video_id: str = typer.Option(..., "--id", help="nombre d
            team_b: str = typer.Option("B1,B2"),
            golden_point: bool = typer.Option(True, help="punto de oro (--no-golden-point = ventaja)"),
            side_change: str = typer.Option("per_set", help="odd_games | per_set | never"),
-           result: str = typer.Option("", help="resultado conocido para validar, p.ej. '7-6,6-7,7-5'"),
+           result: str = typer.Option("", help="resultado conocido para validar, p.ej. '6-4,3-6,6-2'"),
            force: bool = False):
     """Prepara un vídeo: metadatos, audio, proxy de análisis y detección de golpes por audio."""
     from padel.ingest import ingest as run

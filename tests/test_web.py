@@ -40,7 +40,7 @@ def clips(tmp_path_factory):
     d = tmp_path_factory.mktemp("videos")
     out = []
     for i, dur in enumerate((3, 2)):
-        p = d / f"DJI_20260817_{i}'s.MP4"
+        p = d / f"DJI_20260103_{i}'s.MP4"
         subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", f"testsrc=s=320x180:r=25:d={dur}", "-f", "lavfi",
                         "-i", f"sine=d={dur}", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest", str(p)], check=True)
         out.append(p)
@@ -51,7 +51,7 @@ def clips(tmp_path_factory):
 
 def make(mid="p1", **kw) -> MatchDir:
     md = MatchDir(mid)
-    md.save_match(Match(video="/no/existe/DJI_20260817113645_0061_D.MP4", **kw))
+    md.save_match(Match(video="/no/existe/DJI_20260103100000_0001_D.MP4", **kw))
     return md
 
 
@@ -71,7 +71,7 @@ def test_vacia(web, data):
 def test_ficha_con_video_movido(web, data):
     make()
     c = web.get("/api/matches").json()[0]
-    assert c["title"] == "Partido del 17/8/2026" and c["date"] == "2026-08-17"
+    assert c["title"] == "Partido del 3/1/2026" and c["date"] == "2026-01-03"
     assert not c["videos_ok"] and c["next"]["text"] == "Buscar los vídeos"
 
 
@@ -87,7 +87,7 @@ def test_crear_y_repetir(web, data, clips):
     r = web.post("/api/matches", json={"videos": v, "start": False, "teams": {"A": ["Ana", "Bea"], "B": ["Cris", "Dani"]}})
     assert r.status_code == 200, r.text
     mid = r.json()["id"]
-    assert mid == "20260817_partido"
+    assert mid == "20260103_partido"
     from padel.video import parts, probe, seek_input
     m = MatchDir(mid).match
     assert [p.name for p in parts(m.video)] == [p.name for p in clips["parts"]]      # en orden, y con comilla en el nombre

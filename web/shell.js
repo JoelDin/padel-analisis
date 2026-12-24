@@ -29,7 +29,7 @@ const py = msg => new Promise((ok, bad) => { const n = ++seq; waiting.set(n, [ok
 function startPython() {
   worker = new Worker('worker.js', { type: 'module' });
   return new Promise((ok, bad) => {
-    worker.onerror = e => bad(new Error(e.message || 'no se ha podido arrancar'));
+    worker.onerror = e => bad(new Error(e.message || 'no se ha podido descargar Python'));
     worker.onmessage = e => {
       const m = e.data;
       if (m.progress) say(m.progress, m.pct); else if (m.ready) ok(); else if (m.fatal) bad(new Error(m.fatal));
@@ -102,7 +102,9 @@ async function boot() {
   } catch (e) { console.error(e); return fail('No se ha podido arrancar: ' + e.message + '. Comprueba la conexión y reintenta.'); }
   const f = document.createElement('iframe'), h = location.hash.slice(1);
   f.title = 'Padel Recortes'; f.allow = 'fullscreen; autoplay'; f.src = h.startsWith('app/') ? h : 'app/';
-  f.onload = () => { $('boot').hidden = true; try { document.title = f.contentDocument.title; f.contentWindow.focus(); } catch { /* */ } };
+  // la dirección sigue a la pantalla que se ve: al recargar se vuelve a ella, no a la lista de partidos
+  const keep = () => { try { const base = new URL('./', location.href).href, at = f.contentWindow.location.href; if (at.startsWith(base + 'app/')) history.replaceState(null, '', at === base + 'app/' ? base : base + '#' + at.slice(base.length)); } catch { /* */ } };
+  f.onload = () => { $('boot').hidden = true; keep(); try { document.title = f.contentDocument.title; f.contentWindow.addEventListener('hashchange', keep); f.contentWindow.focus(); } catch { /* */ } };
   document.body.append(f);
 }
 boot();

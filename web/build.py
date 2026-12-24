@@ -39,8 +39,13 @@ def main(out: Path, keep_demo: bool = False) -> None:
     code |= {f"padel/labeling/static/{p.name}": p.read_bytes() for p in static.glob("*.html")}
     (out / "padel.zip").write_bytes(_zip(code))
     build = hashlib.sha1((out / "padel.zip").read_bytes() + (WEB / "server.py").read_bytes()).hexdigest()[:10]
-    for f in ("index.html", "sw.js", "shell.js", "worker.js", "server.py"):
+    for f in ("index.html", "shell.js", "worker.js", "server.py"):
         (out / f).write_text((WEB / f).read_text().replace("@PYODIDE@", PYODIDE).replace("@BUILD@", build))
+    # lo que se guarda para abrirla sin conexión; con cualquier cambio cambia `web`, y el navegador lo renueva entero
+    files = ["shell.js", "worker.js", *sorted(str(p.relative_to(out)) for p in (out / "app/static").rglob("*") if p.is_file())]
+    web = hashlib.sha1(b"".join((out / f).read_bytes() for f in ["index.html", *files]) + build.encode()).hexdigest()[:10]
+    names = ", ".join(f"'{f}'" for f in ["./", *files, f"server.py?v={build}", f"padel.zip?v={build}"])
+    (out / "sw.js").write_text((WEB / "sw.js").read_text().replace("@WEB@", web).replace("/*@FILES@*/", names))
     # reportlab (Python puro) para el informe en PDF
     tmp = out / ".pip"
     pip = [sys.executable, "-m", "pip"] if _pip() else ["uv", "pip"]

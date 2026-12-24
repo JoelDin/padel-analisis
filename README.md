@@ -3,6 +3,7 @@
 **Graba tu partido de pádel con una cámara fija y saca un vídeo con solo los puntos, el marcador puesto y las estadísticas de cada jugador.**
 
 [![Probar en el navegador](https://img.shields.io/badge/Probar_en_el_navegador-1a5fb4?style=for-the-badge)](https://joeldin.github.io/padel-analisis/)
+[![Versión web](https://github.com/JoelDin/padel-analisis/actions/workflows/web.yml/badge.svg)](https://github.com/JoelDin/padel-analisis/actions/workflows/web.yml)
 ![Python 3.13](https://img.shields.io/badge/Python-3.13-3776ab?style=for-the-badge&logo=python&logoColor=white)
 ![Estado: en desarrollo](https://img.shields.io/badge/estado-en_desarrollo-e5a50a?style=for-the-badge)
 
@@ -40,6 +41,9 @@ uv run padel instalar     # lo añade al menú de aplicaciones
 ```
 
 Desde entonces se abre como cualquier programa: **Padel Recortes**, en el menú. También con `uv run padel app`.
+
+Ocupa unos 6 GB, más unos 7 GB por cada partido de hora y media. El primer análisis descarga además dos modelos (160 MB).
+Si mueves la carpeta, repite `uv run padel instalar`. Para actualizar: `git pull && uv sync`.
 
 ## Cómo se usa
 
@@ -81,10 +85,10 @@ El resumen de cada partido dice siempre qué toca ahora.
 | Parte | Resultado medido |
 |---|---|
 | **Encontrar los puntos** | 101 de 101 en el partido etiquetado a mano, con 1 de más; el inicio se clava a ±0,12 s |
-| **Final de cada punto** | La mitad queda a menos de 0,65 s; en unos 16 de 101 se va más de 2 s |
+| **Final de cada punto** | La mitad queda a menos de 0,65 s; en unos 17 de 101 se va más de 2 s |
 | **Reconocer la pista** | De 27 cámaras probadas, 13 solas y bien. En el resto no se lo inventa: pide marcarla |
 | **Marcador** | Cuadra en 99 de 100 puntos con los ganadores dichos a mano. Con la mitad sin responder, acierta el 67 % |
-| **Proponer quién ganó, por la bola** | 57 %: todavía no sirve para fiarse |
+| **Proponer quién ganó, por la bola** | 57 %: todavía no sirve para fiarse. El detector de bola no viene incluido: hay que entrenarlo |
 
 Solo hay un partido etiquetado entero, así que en otras pistas puede variar.
 
@@ -108,13 +112,13 @@ colocados**. La herramienta hace lo mismo:
 
 ### El proceso, paso a paso
 
-`padel analizar` ejecuta estos pasos en orden (`padel/pipeline.py`) y va guardando el progreso para que la
-web lo muestre. Cada paso se puede repetir por separado.
+El análisis hace solo los pasos 1 a 7 (`padel/pipeline.py`) y va guardando el progreso. Los demás se piden después
+desde la aplicación, y cada uno se puede repetir por separado.
 
 | # | Paso | Cómo lo hace | Código |
 |---|---|---|---|
 | 1 | **Preparar el vídeo** | Saca los metadatos, el audio en mono a 48 kHz y una copia reducida (1280 px de ancho) para analizar, decodificando y codificando en la GPU (NVDEC/NVENC). Varios archivos seguidos se tratan como un único partido. | `ingest.py`, `video.py` |
-| 2 | **Calibrar la pista** | Calcula la homografía imagen → metros (pista de 10 × 20 m). Si ya hay un partido calibrado de la misma pista, alinea las líneas blancas con las suyas (ECC sobre máscaras de líneas); si no, se marcan las esquinas en la web. | `court.py` |
+| 2 | **Calibrar la pista** | Busca las líneas de la pista en la imagen y ajusta una cámara que encaje con ellas, para pasar de píxeles a metros (pista de 10 × 20 m). Si no encaja, no guarda nada y pide marcarla en la pestaña Pista. | `court.py` |
 | 3 | **Detectar jugadores** | YOLO11-pose en tres pasadas por fotograma: imagen completa para el lado cercano, la mitad lejana ampliada ×2 y la franja del fondo ampliada ×3, para no perder a los jugadores lejanos. Los pies se pasan a metros con la homografía. | `perception/players.py` |
 | 4 | **Oír los golpes** | El golpe de pala es un sonido seco entre ~0,8 y 6 kHz: se calcula el *spectral flux* en esa banda, se normaliza (mediana/MAD) y se buscan picos. | `perception/audio_hits.py` |
 | 5 | **Detectar los puntos** | Cada 0,5 s se calculan rasgos de audio (golpes cerca) y de jugadores (cuántos hay, velocidad, formación de saque). Un clasificador decide si se está jugando y otro si cada golpe es un saque. Los segmentos se parten por los saques y se unen los primeros saques fallados. | `events/features.py`, `events/model.py`, `events/points.py` |
