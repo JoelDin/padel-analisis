@@ -24,9 +24,9 @@ import numpy as np
 from padel.config import MatchDir
 from padel.events import model as M
 from padel.events.labels import Labels, from_file
-from padel.events.points import PointParams, detect_points
+from padel.events.points import PointParams, detect_points, second_serve
 from padel.events.rallies import _iou, evaluate
-from padel.review import UNSURE
+from padel.review import unsure
 
 START_S, END_S, BLOCKS, INF = 1.5, 3.0, 4, float("inf")
 DATA: dict[str, M.MatchData] = {}
@@ -65,7 +65,7 @@ def score(pts: list[dict], lab: Labels) -> dict:
         if abs(ds) > START_S or abs(de) > END_S:
             out["bad"].append(f"{r['start']:.0f}: inicio {ds:+.1f} final {de:+.1f}")
     # puntos por los que la revisión preguntaría, y qué tal están los demás
-    doubt = {i for i, p in enumerate(P) if p.get("p_ok", 1.0) < UNSURE}
+    doubt = {i for i, p in enumerate(P) if unsure(p)}
     out |= {"pts": len(P), "asked": len(doubt), "caught": len(doubt - good), "quiet_good": len(good - doubt)}
     return out
 
@@ -103,8 +103,8 @@ def main():
                 DATA[vid], TRAIN[vid] = d, tr
                 for x in d.labels:
                     for r in x.rallies:
-                        if r.get("first_serve_fault") and (s := d.hf.t[M.serve_targets([r], d.hf)]).size > 1:
-                            r["second"] = float(s.iloc[-1]) - PointParams().pre
+                        if r.get("first_serve_fault") and (k := second_serve(r, d.hf)) is not None:
+                            r["second"] = float(d.hf.t.iloc[k]) - PointParams().pre
     ids = o.ids or list(DATA)
     with ctx.Pool(4) as pool:
         res = pool.map(predict, [(v, k) for v in ids for k in ([None, *range(BLOCKS)] if o.propio else [None])], chunksize=1)

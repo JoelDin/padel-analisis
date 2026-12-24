@@ -13,7 +13,7 @@ from padel.config import Match, MatchDir
 from padel.events import ends, model, winner
 from padel.events.features import grid, grid_features, player_frames
 from padel.events.labels import from_review
-from padel.events.points import Certainty, decode, detect_points, glue, hit_features, noisy
+from padel.events.points import Certainty, decode, detect_points, glue, hit_features, noisy, second_serve
 from padel.events.serve import merge_repeated_serves
 from padel.perception import audio_hits, ball, ball_track, identity, players
 from padel.perception.tables import HIT_COLS, PLAYER_COLS, empty, read_hits, read_players, write_parquet
@@ -303,6 +303,14 @@ def test_el_reparto_de_puntos():
     prob = np.where(((t >= 5) & (t <= 9)) | ((t >= 11) & (t <= 14)) | ((t >= 40) & (t <= 43)), 0.95, 0.05)
     assert decode(t, prob, ht, serve) == [(0, 3), (4, 6), (8, 10)]
     assert decode(t, np.zeros(len(t)), ht, np.zeros(len(ht))) == []
+
+
+def test_el_segundo_saque_no_es_el_bote():
+    """Falta a los 10 s, bote a los 14 y segundo saque a los 16 (el que saca sube a la red): el del saque es el de los 16."""
+    hf = pd.DataFrame({"t": [10.1, 14.0, 16.0, 17.2, 18.4], "z": [15., 9, 15, 15, 15], "a_S0b": [-1., 0, -1.2, np.nan, 0]})
+    r = {"start": 10.0, "end": 20.0, "first_serve_fault": True}
+    assert second_serve(r, hf) == 2 and second_serve({**r, "second": 17.1}, hf) == 3
+    assert second_serve({**r, "end": 12.0}, hf) is None
 
 
 def test_un_saque_oido_dos_veces_es_un_solo_punto():

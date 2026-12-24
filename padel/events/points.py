@@ -65,8 +65,8 @@ def hit_features(hits: pd.DataFrame, players: pd.DataFrame, pf: pd.DataFrame | N
 
 
 def serve_targets(rallies: list[dict], hf: pd.DataFrame) -> np.ndarray:
-    """Golpes que son saques según las etiquetas: el primer golpe fuerte del punto y, si hubo falta
-    de primer saque, el primero tras el silencio más largo dentro del punto (el segundo saque)."""
+    """Golpes que son saques según las etiquetas: el primer golpe fuerte del punto y, si hubo falta de primer saque,
+    el segundo (`second`, si se sabe a qué hora fue)."""
     ht, hz = hf.t.to_numpy(), hf.z.to_numpy()
     y = np.zeros(len(ht), bool)
     for r in rallies:
@@ -77,10 +77,25 @@ def serve_targets(rallies: list[dict], hf: pd.DataFrame) -> np.ndarray:
         if len(j):
             y[j[0]] = True
         if r.get("first_serve_fault"):
-            k = np.flatnonzero((ht >= s) & (ht <= r["end"]))
-            if len(k) > 1:
-                y[k[int(np.argmax(np.diff(ht[k]))) + 1]] = True
+            k = second_serve(r, hf)
+            if k is not None:
+                y[k] = True
     return y
+
+
+def second_serve(r: dict, hf: pd.DataFrame) -> int | None:
+    """El golpe del segundo saque de un punto con falta: viene tras un rato sin golpes y, justo después, el que ha sacado
+    sube a la red. Solo con el silencio se confunde con el bote de antes de sacar."""
+    t, z = hf.t.to_numpy(), hf.z.to_numpy()
+    if r.get("second") is not None:
+        k = np.flatnonzero((t >= r["second"] - 0.3) & (t <= r["second"] + 1.0))
+        return int(k[np.argmax(z[k] >= 8)]) if len(k) else None
+    k = np.flatnonzero((t >= r["start"] + 3) & (t <= min(r["end"], r["start"] + 16)) & (z >= 8))
+    if not len(k):
+        return None
+    loud = t[z >= 8]
+    silence = np.array([t[i] - max(loud[loud < t[i] - 0.4], default=r["start"]) for i in k]).clip(0, 3)
+    return int(k[np.argmax(silence - 3 * np.nan_to_num(hf["a_S0b"].to_numpy()[k]))])
 
 
 def noisy(hits: pd.DataFrame, seed: int, keep: float, loud: float) -> pd.DataFrame:

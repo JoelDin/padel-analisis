@@ -42,7 +42,7 @@ class Labels:
     def digest(self) -> str:
         rows = [[round(float(x), 2) for x in s] for s in self.spans] + [
             [round(float(r["start"]), 2), round(float(r["end"]), 2), bool(r.get("first_serve_fault")),
-             r.get("start_ok", True), r.get("end_ok", True)] for r in self.rallies]
+             r.get("start_ok", True), r.get("end_ok", True), *([r["second"]] if r.get("second") else [])] for r in self.rallies]
         return hashlib.sha1(json.dumps(rows).encode()).hexdigest()[:12]
 
 
@@ -102,5 +102,5 @@ def from_file(video_id: str, path) -> Labels | None:
     if not d:
         return None
     first = {float(k): v for k, v in d.get("faltas", {}).items()}
-    R = [{"start": first.get(a, a), "end": b, "first_serve_fault": a in first} for a, b in d["puntos"]]
+    R = [{"start": first.get(a, a), "end": b, "first_serve_fault": a in first, "second": a if a in first else None} for a, b in d["puntos"]]
     return Labels("puntos", [tuple(s) for s in d["tramos"]], sorted(R, key=lambda r: r["start"]))

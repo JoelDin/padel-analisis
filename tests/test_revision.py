@@ -526,8 +526,9 @@ def test_se_pregunta_por_los_puntos_poco_seguros(data):
     write(md / "review.json", {})
     write(md / "points.json", {"points": [
         {"start": 10.0, "end": 20.0, "p_serve": .05, "p_ok": .95}, {"start": 30.0, "end": 40.0, "p_serve": 1.0, "p_ok": .4},
-        {"start": 50.0, "end": 58.0, "p_serve": .05}]})                  # el último, de una versión anterior
+        {"start": 50.0, "end": 58.0, "p_serve": .05},                       # de una versión anterior
+        {"start": 60.0, "end": 70.0, "p_serve": .01, "p_ok": .95}]})      # no se ha visto el saque
     m = md.match
     m.set_times, m.non_scoring = [], []
     md.save_match(m)
-    assert [d["start"] for d in review.doubts(md)] == [30.0, 50.0]
+    assert [d["start"] for d in review.doubts(md)] == [30.0, 50.0, 60.0]
