@@ -84,16 +84,16 @@ El resumen de cada partido dice siempre qué toca ahora.
 
 | Parte | Resultado medido |
 |---|---|
-| **Encontrar los puntos** | 224 de 233 (96 %) en partidos que no había visto, con 9 de más |
-| **Dónde empieza y acaba cada uno** | En el 85 % de los puntos está todo en su sitio: el inicio a menos de 1,5 s y el final a menos de 3 s |
-| **Saber de cuáles dudar** | Pregunta por 1 de cada 5 puntos; de los demás, 9 de cada 10 están bien del todo |
+| **Encontrar los puntos** | 248 de 261 (95 %) en partidos que no había visto, con 13 de más |
+| **Dónde empieza y acaba cada uno** | En el 86 % de los puntos está todo en su sitio: el inicio a menos de 1,5 s y el final a menos de 3 s |
+| **Saber de cuáles dudar** | Pregunta por 1 de cada 10 puntos en el partido más claro y por 1 de cada 3 en los más difíciles; de los demás, 9 de cada 10 están bien del todo |
 | **Reconocer la pista** | De 27 cámaras probadas, 13 solas y bien. En el resto no se lo inventa: pide marcarla |
 | **Marcador** | Cuadra en 99 de 100 puntos con los ganadores dichos a mano. Con la mitad sin responder, acierta el 67 % |
 | **Proponer quién ganó, por la bola** | 57 %: todavía no sirve para fiarse. El detector de bola no viene incluido: hay que entrenarlo |
 
 Los puntos se han medido con cuatro partidos en dos pistas (uno etiquetado entero y trozos de los otros tres),
 analizando cada uno con lo aprendido solo de los demás: es lo que pasa al meter un vídeo nuevo. En la pista más
-ruidosa, donde se oye la de al lado, acierta menos (78 % del todo bien) que en las tranquilas (89 %). Los
+ruidosa, donde se oye la de al lado, acierta menos (82 % del todo bien) que en las tranquilas (89 %). Los
 ajustes finos se eligieron con estos mismos partidos, así que en uno nuevo puede salir algo peor. Lo que
 corriges al revisar se usa para aprender, así que los siguientes partidos salen mejor.
 

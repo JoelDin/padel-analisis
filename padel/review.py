@@ -18,7 +18,7 @@ from padel.config import MatchDir, write_atomic
 LONG_S = 45.0
 MIN_PIECE_S = 1.0         # un trozo más corto que esto al partir no es un punto (dos marcas casi en el mismo sitio)
 SHORT_S = 3.0
-UNSURE = 0.7              # P(está bien puesto) por debajo de la que se pregunta; en partidos no vistos pilla la mitad de los malos
+UNSURE = 0.6              # P(está bien puesto) por debajo de la que se pregunta: entre 0,6 y 0,7 están tan bien como la media
 TINY_S = 2.0
 # lo que se preguntaba de los puntos detectados con versiones anteriores, que no traen esa probabilidad
 NO_SERVE, NO_SERVE_MAX_S = 0.2, 10.0      # sin saque claro y corto (los largos sin saque suelen ser puntos de verdad)

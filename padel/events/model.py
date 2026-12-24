@@ -29,7 +29,7 @@ from padel.perception.tables import read_hits, read_players
 
 BUNDLED = Path(__file__).with_name("entrenamiento.npz")
 NOISE = ((0.35, 0.8), (0.7, 0.8), (1.0, 1.0))       # (parte de los golpes que se repiten fuera de sitio, volumen)
-SEEDS = 2                                            # modelos que se promedian
+SEEDS = 4                                            # modelos que se promedian
 
 
 @dataclass
