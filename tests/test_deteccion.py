@@ -13,7 +13,7 @@ from padel.config import Match, MatchDir
 from padel.events import ends, model, winner
 from padel.events.features import grid, grid_features, player_frames
 from padel.events.labels import from_review
-from padel.events.points import Certainty, decode, detect_points, glue, hit_features, noisy, second_serve
+from padel.events.points import Certainty, decode, detect_points, glue, hit_features, missed, noisy, second_serve
 from padel.events.serve import merge_repeated_serves
 from padel.perception import audio_hits, ball, ball_track, identity, players
 from padel.perception.tables import HIT_COLS, PLAYER_COLS, empty, read_hits, read_players, write_parquet
@@ -318,6 +318,15 @@ def test_un_saque_oido_dos_veces_es_un_solo_punto():
     serve = np.array([.1, .8, 0, 0, .9, .9])
     assert glue([(0, 0), (1, 3), (4, 4), (5, 5)], ht, serve, 3.0) == [(1, 3), (4, 4), (5, 5)]      # empieza en el más claro
     assert glue([(0, 0), (1, 3)], ht, serve[::-1], 3.0) == [(0, 3)] and glue([], ht, serve, 3.0) == []
+
+
+def test_se_avisa_de_un_rato_de_juego_sin_punto():
+    t = grid(80.0)
+    pts = [{"start": 5.0, "end": 12.0}, {"start": 50.0, "end": 60.0}, {"start": 75.0, "end": 79.0}]
+    on = lambda *s: sum(((t >= a) & (t < b)) * .9 for a, b in s)
+    assert missed(t, on((5, 12), (28, 31), (50, 60)), pts) == [{"start": 26.0, "end": 33.0}]
+    assert missed(t, on((15, 18), (45, 48), (28, 29), (66, 69)), pts) == []      # junto a un punto (falta, final) o muy corto
+    assert missed(t, on((0, 3)), pts) == [] == missed(t, on((28, 31)), [])       # antes del primero: peloteo
 
 
 def test_lo_seguro_que_es_un_punto():

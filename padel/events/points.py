@@ -210,3 +210,15 @@ def detect_points(t: np.ndarray, prob: np.ndarray, hf: pd.DataFrame, p_serve: np
         d["p_serve"] = max(serve[d["start"]], serve[d["own_start"]])
         d["p_ok"] = sure(d["own_start"], d["end"])
     return out
+
+
+def missed(t: np.ndarray, prob: np.ndarray, pts: list[dict], least: float = 2.0, alone: float = 8.0) -> list[dict]:
+    """Ratos en los que parece que se juega y no hay ningún punto: suele ser que no se ha oído el saque. No se dan por
+    puntos, se preguntan. Si hay un punto a menos de `alone` s no se cuentan: es una falta de primer saque, o su final."""
+    out = []
+    for a, b in zip(pts, pts[1:]):
+        on = np.r_[False, (prob >= 0.5) & (t > a["end"]) & (t < b["start"]), False]
+        for i, j in np.flatnonzero(np.diff(on.astype(int))).reshape(-1, 2):
+            if (j - i) * (t[1] - t[0]) >= least and t[i] - a["end"] >= alone and b["start"] - t[j - 1] >= alone:
+                out.append({"start": float(t[i] - 2.0), "end": float(t[j - 1] + 2.5)})
+    return out

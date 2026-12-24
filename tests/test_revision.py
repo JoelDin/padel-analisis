@@ -532,3 +532,25 @@ def test_se_pregunta_por_los_puntos_poco_seguros(data):
     m.set_times, m.non_scoring = [], []
     md.save_match(m)
     assert [d["start"] for d in review.doubts(md)] == [30.0, 50.0, 60.0]
+
+
+def test_un_punto_que_quiza_falta_solo_cuenta_si_se_dice_que_si(data):
+    from padel import review
+    from padel.events import labels
+
+    md = full()
+    write(md / "review.json", {})
+    write(md / "points.json", {"points": [{"start": 10.0, "end": 20.0, "p_serve": .9, "p_ok": .95}], "maybe": [{"start": 40.0, "end": 46.0}]})
+    m = md.match
+    m.set_times, m.non_scoring = [], []
+    md.save_match(m)
+    d, = review.doubts(md)
+    assert d["maybe"] and d["key"] == "40.00" and d["answer"] is None and review.apply(md) == [(10.0, 20.0)]
+    review.put(md, d["key"], {"verdict": "ok"})
+    assert review.apply(md) == [(10.0, 20.0), (40.0, 46.0)] and review.doubts(md)[0]["answer"]
+    review.put(md, d["key"], {"verdict": "ok", "start": 41.5, "end": 45.0})
+    assert review.apply(md) == [(10.0, 20.0), (41.5, 45.0)] and len(review.doubts(md)) == 1
+    review.put(md, d["key"], {"verdict": "no"})
+    assert review.apply(md) == [(10.0, 20.0)] and labels.from_review(md).rallies == []
+    review.put(md, d["key"], None)
+    assert review.load(md) == {} and review.doubts(md)[0]["answer"] is None

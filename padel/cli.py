@@ -244,12 +244,13 @@ def write_index(clips, path: Path) -> None:
 @app.command()
 def points(video_id: str):
     """Detecta automáticamente los puntos (inicio en el saque, faltas de primer saque unidas) → points.json."""
-    from padel.events.model import detect
+    from padel.events.model import find
     from padel.events.rallies import evaluate
 
     md = MatchDir(video_id)
-    pts = detect(video_id)
-    (md / "points.json").write_text(json.dumps({"points": pts}, indent=1, default=float))
+    found = find(video_id)
+    pts = found["points"]
+    (md / "points.json").write_text(json.dumps(found, indent=1, default=float))
     typer.echo(f"{len(pts)} puntos → {md / 'points.json'}")
     if (md / "labels.json").exists():
         m = md.match

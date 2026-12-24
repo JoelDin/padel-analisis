@@ -225,12 +225,11 @@ def _jugadores(md: MatchDir, redo: bool, log) -> str:
 
 
 def _puntos(md: MatchDir, redo: bool, log) -> str:
-    from padel.events.model import detect
+    from padel.events.model import find
     from padel.review import doubts
 
     if redo or not (md / "points.json").exists():
-        pts = detect(md.id)
-        write_atomic(md / "points.json", json.dumps({"points": pts}, indent=1, default=float))
+        write_atomic(md / "points.json", json.dumps(find(md.id), indent=1, default=float))
     n = len(json.loads((md / "points.json").read_text())["points"])
     return f"{n} puntos, {len(doubts(md))} dudosos"
 

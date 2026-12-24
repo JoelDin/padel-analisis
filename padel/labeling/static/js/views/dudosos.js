@@ -37,7 +37,7 @@ function bars() {
 }
 function info() {
   const d = cur(), a = d.answer, bits = a ? [a.verdict === 'no' ? 'no es un punto' : 'es un punto', a.start !== undefined && `empieza en ${clock1(a.start)}`, a.end !== undefined && `acaba en ${clock1(a.end)}`, a.splits?.length && `partido en ${a.splits.map(clock1).join(' y ')}`, a.ends?.length && `tiempo muerto desde ${a.ends.map(clock1).join(' y ')}`].filter(Boolean) : [];
-  put($('#why', root), html`<h3>${d.added ? 'Punto añadido a mano' : `Punto ${d.n}`} <span class="muted num" style="font-weight:400">${clock(d.start)} a ${clock(d.end)}</span></h3>${d.why.map(w => html`<p>${w[0].toUpperCase() + w.slice(1)}</p>`)}`);
+  put($('#why', root), html`<h3>${d.added ? 'Punto añadido a mano' : d.maybe ? '¿Falta un punto?' : `Punto ${d.n}`} <span class="muted num" style="font-weight:400">${clock(d.start)} a ${clock(d.end)}</span></h3>${d.why.map(w => html`<p>${w[0].toUpperCase() + w.slice(1)}</p>`)}`);
   put($('#ans', root), a ? html`<b>Tu respuesta:</b> ${bits.join(', ')}` : html`<span class="muted">Sin responder</span>`);
   $('#ok', root).classList.toggle('on', a?.verdict === 'ok'); $('#no', root).classList.toggle('on', a?.verdict === 'no'); $('#clear', root).disabled = !a; $('#undo', root).disabled = !undo.length;
 }

@@ -84,6 +84,12 @@ def detected(md: MatchDir) -> list[dict]:
     return json.loads(p.read_text())["points"] if p.exists() else []
 
 
+def maybe(md: MatchDir) -> list[dict]:
+    """Ratos en los que quizá falte un punto: solo cuentan si el usuario dice que sí."""
+    p = md / "points.json"
+    return json.loads(p.read_text()).get("maybe", []) if p.exists() else []
+
+
 def overlap(a0: float, a1: float, b0: float, b1: float) -> tuple[float, float]:
     """(segundos en común, parte en común de los dos juntos)"""
     inter = max(0.0, min(a1, b1) - max(a0, b0))
@@ -164,8 +170,14 @@ def doubts(md: MatchDir) -> list[dict]:
             why.append("corregido a mano")
         if why:
             out.append({"n": i + 1, "key": key(p), "start": p["start"], "end": p["end"], "why": why, "answer": a})
+    ask = {key(p): p for p in maybe(md)}
+    answers = dict(loose)
+    for k, p in ask.items():
+        if k in answers or _in_match(match, p["start"]):
+            out.append({"n": "?", "key": k, "start": p["start"], "end": p["end"], "maybe": True, "answer": answers.get(k),
+                        "why": ["parece que se juega y no he encontrado el saque: ¿me he dejado un punto?"]})
     for k, r in loose:
-        if _edited(r):
+        if _edited(r) and k not in ask:
             p = _loose_point(k, r)
             out.append({"n": "nuevo", "key": k, "start": p["start"], "end": p["end"], "answer": r,
                         "why": ["lo ajustaste a mano y ahora no se detecta: se usa lo que marcaste"]})
@@ -193,7 +205,7 @@ def put(md: MatchDir, k: str, ans: dict | None) -> None:
         review.pop(k, None)
     else:
         ans = {f: v for f, v in ans.items() if v is not None}
-        end = next((p["end"] for p in points if key(p) == k), None)
+        end = next((p["end"] for p in points + maybe(md) if key(p) == k), None)
         if end is not None:
             ans["orig_end"] = end
         if k.startswith(ADDED) and prev is not None:       # el tramo propuesto al añadirlo no se pierde

@@ -8,7 +8,7 @@ const STATE = { 'en cola': 'En cola', interrumpido: 'Se quedó a medias', cancel
 const WHY = {
   pista: st => st.has.court ? 'He colocado las líneas de la pista yo solo. Comprueba que caen encima de las de verdad: de ahí sale dónde está cada jugador.' : 'No he sabido encontrar las líneas de la pista. Pon al menos cuatro puntos sobre la imagen y el análisis sigue solo.',
   partido: () => 'Dime quién juega en cada pareja y, si te acuerdas, cómo quedasteis. Con el resultado el marcador se equivoca menos.',
-  dudosos: st => `Hay ${plural(st.doubts, 'tramo que no tengo claro', 'tramos que no tengo claros')}: puede que no sean puntos, o que haya varios juntos. Se responde con una tecla.`,
+  dudosos: st => `Hay ${plural(st.doubts, 'tramo que no tengo claro', 'tramos que no tengo claros')}: puede que no sean puntos, que haya varios juntos o que falte uno. Se responde con una tecla.`,
   ganador: st => st.answered ? `Llevas ${st.answered} de ${st.points}. Se guarda cada respuesta, puedes parar cuando quieras.` : `Son ${st.points} puntos. Ves el final de cada uno y pulsas A o B. Con eso salen el marcador y las estadísticas.`,
   resultados: st => !step('video') || step('video').state !== 'hecho' ? 'Ya está todo respondido. Falta juntar los puntos en un vídeo con el marcador.' : ctx.results?.stale ? 'Has cambiado respuestas después de montar el vídeo. Rehazlo para que coincida.' : 'El vídeo con marcador y las estadísticas están listos.',
 };

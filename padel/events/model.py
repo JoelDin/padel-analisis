@@ -24,7 +24,7 @@ from padel.config import MatchDir
 from padel.events import ends, labels
 from padel.events.features import grid, grid_features, labels_on_grid, player_frames
 from padel.events.labels import Labels
-from padel.events.points import PointParams, detect_points, heard, hit_features, noisy, serve_targets
+from padel.events.points import PointParams, detect_points, heard, hit_features, missed, noisy, serve_targets
 from padel.perception.tables import read_hits, read_players
 
 BUNDLED = Path(__file__).with_name("entrenamiento.npz")
@@ -266,6 +266,11 @@ def fix_ends(target: MatchData, pred: Prediction, pts: list[dict]) -> list[dict]
 
 
 def detect(video_id: str, params: PointParams = PointParams()) -> list[dict]:
+    return find(video_id, params)["points"]
+
+
+def find(video_id: str, params: PointParams = PointParams()) -> dict:
+    """{"points": los puntos, "maybe": ratos sueltos en los que quizá falte uno (ver points.missed)}: lo que va en points.json."""
     target = load(MatchDir(video_id))
     base = training_set(target)
     if not _learnable(base) and not target.full:
@@ -289,4 +294,5 @@ def detect(video_id: str, params: PointParams = PointParams()) -> list[dict]:
                        "p_ok": min(q["p_ok"], p["p_ok"])}
         else:
             out.append(p)
-    return out
+    maybe = [q for q in missed(target.t, pred.prob, out) if m.counts(q["start"] + 0.15)]
+    return {"points": out, "maybe": maybe}
