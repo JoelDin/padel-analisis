@@ -158,13 +158,18 @@ def decode(t: np.ndarray, prob: np.ndarray, ht: np.ndarray, p_serve: np.ndarray,
 
 class Certainty:
     """P(hay un punto que empieza y acaba más o menos aquí), sumando todos los repartos posibles y no solo el mejor:
-    si hay otros casi igual de buenos (dos puntos en vez de uno, otro final…), baja."""
+    si hay otros casi igual de buenos (dos puntos en vez de uno, otro final…), baja.
 
-    def __init__(self, t: np.ndarray, prob: np.ndarray, ht: np.ndarray, p_serve: np.ndarray, p: PointParams = PointParams()):
+    `play_t` y `serve_t` dicen cuánto se rebaja cada prueba. «Se está jugando» se mira cada medio segundo y un rato y
+    el siguiente dicen casi lo mismo: contados como pruebas sueltas, un punto largo salía dudoso y uno sin saque claro,
+    seguro. Con (3, 0.7) los puntos mal puestos quedan bastante mejor separados (scripts/eval_points.py)."""
+
+    def __init__(self, t: np.ndarray, prob: np.ndarray, ht: np.ndarray, p_serve: np.ndarray, p: PointParams = PointParams(),
+                 play_t: float = 1.0, serve_t: float = 1.0):
         self.ht, self.p, n = ht, p, len(ht)
-        play = np.r_[0, np.cumsum(_logit(prob, 0.02) * 0.5 + p.bias)]
+        play = np.r_[0, np.cumsum((_logit(prob, 0.02) * 0.5 + p.bias) / play_t)]
         at = lambda x: play[np.searchsorted(t, x)]
-        self.open, self.close = _logit(p_serve, 0.01) - at(ht - 0.1) - p.cost, at(ht + p.post)
+        self.open, self.close = (_logit(p_serve, 0.01) - p.cost) / serve_t - at(ht - 0.1), at(ht + p.post)
         self.hi = np.searchsorted(ht, ht + p.longest, side="right")
         lo = np.searchsorted(ht, ht - p.longest)
         self.before, self.after = np.zeros(n + 1), np.zeros(n + 1)     # log de la suma de los repartos hasta / desde aquí
@@ -211,7 +216,7 @@ def detect_points(t: np.ndarray, prob: np.ndarray, hf: pd.DataFrame, p_serve: np
     out = merge_repeated_serves([(float(ht[i] - p.pre), float(e)) for (i, _), e in zip(pairs, ends)], players,
                                 min_offset=p.merge_offset, max_fault_dur=p.max_fault_dur, max_wait=p.max_wait)
     serve = {float(ht[i] - p.pre): float(p_serve[i]) for i, _ in pairs}
-    sure = Certainty(t, prob, ht, p_serve, p)
+    sure = Certainty(t, prob, ht, p_serve, p, play_t=3.0, serve_t=0.7)
     for d in out:
         d["p_serve"] = max(serve[d["start"]], serve[d["own_start"]])
         d["p_ok"] = sure(d["own_start"], d["end"])
@@ -232,10 +237,13 @@ def missed(t: np.ndarray, prob: np.ndarray, pts: list[dict], ht: np.ndarray, p_s
     - parece que se juega: suele ser que no se ha oído el saque. Si hay un punto a menos de `alone` s no se cuenta: es
       una falta de primer saque, o su final.
     - se ha visto un saque (con `p_serve`) y no se juega: una doble falta, o un punto de un solo golpe. También si no se
-      ve tan claro pero, contando lo que se juega después, es más fácil que haya punto que no (`likely`). Si se vuelve a
-      sacar antes de `second` s era un primer saque fallado, y no falta nada."""
+      ve tan claro pero, contando lo que se juega después, es más fácil que haya punto que no (`likely`), aunque no se
+      sepa cuál de dos o tres golpes seguidos (el bote, el saque, el resto) lo empieza. Si se vuelve a sacar antes de
+      `second` s era un primer saque fallado, y no falta nada."""
     out = []
-    serves = (p_serve >= clear) | (Certainty(t, prob, ht, p_serve).starts() >= likely)
+    total = np.r_[0, np.cumsum(Certainty(t, prob, ht, p_serve).starts())]
+    around = total[np.searchsorted(ht, ht + 0.65, side="right")] - total[np.searchsorted(ht, ht - 0.65)]
+    serves = (p_serve >= clear) | (around >= likely)
     for a, b in zip(pts, pts[1:]):
         lone = ht[serves & (ht > a["end"] + 3.0) & (ht < b["start"] - second)]
         for k, s in enumerate(lone):

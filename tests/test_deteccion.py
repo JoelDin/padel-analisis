@@ -378,6 +378,10 @@ def test_se_avisa_de_un_rato_de_juego_sin_punto():
     weak = [np.array([20.0, 21.0, 22.0]), np.array([.3, .01, .01])]
     assert [q["start"] for q in missed(t, on((20, 23)), pts, *weak)] == [19.85]
     assert missed(t, on((20, 21)) * .6, pts, *weak) == []
+    # lo mismo, pero sin saber cuál de tres golpes seguidos es el saque (caso real): ninguno llega solo a la mitad
+    three, brief = [np.array([19.8, 20.0, 20.4, 22.0]), np.array([.12, .16, .14, .01])], on((20, 21.5)) * .8
+    assert (Certainty(t, brief, *three).starts() < .5).all()
+    assert len(missed(t, brief, pts, *three)) == 1 and missed(t, brief, pts, three[0][1:], np.array([.05, .01, .01])) == []
 
 
 def test_lo_seguro_que_es_un_punto():
@@ -389,6 +393,10 @@ def test_lo_seguro_que_es_un_punto():
     assert sure(4.85, 8.2) > .9 and sure(40.0, 45.0) == 0
     assert sure(19.85, 26.8, near_end=1) + sure(19.85, 23.3, near_end=1) <= 1.0001 and sure(19.85, 26.8) < sure(4.85, 8.2)      # ¿uno o dos?
     assert Certainty(t, prob, np.zeros(0), np.zeros(0))(1.0, 2.0) == 0
+    # rebajando la prueba de «se está jugando» manda más haber visto el saque
+    dim = np.where(serve > .9, .1, serve)
+    assert Certainty(t, prob, ht, dim)(4.85, 8.2) > .95 > .75 > Certainty(t, prob, ht, dim, play_t=3, serve_t=.7)(4.85, 8.2)
+    assert Certainty(t, prob, ht, serve, play_t=3, serve_t=.7)(4.85, 8.2) > .95
 
 
 def test_da_igual_donde_este_el_fondo():
