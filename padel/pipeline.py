@@ -6,6 +6,7 @@ cancelar, si se pasa de memoria muere él solo y la web nunca se bloquea. Si se 
 para (vigila a su padre). Lo ya hecho se salta, salvo que se pida rehacerlo.
 """
 
+import fcntl
 import hashlib
 import json
 import os
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -195,11 +197,12 @@ def _ingest(md: MatchDir, redo: bool, log) -> str:
 
     if redo or not (md / "audio.wav").exists() or not (md / "proxy.mp4").exists():
         ingest(md, md.match, force=redo, progress=log)
-    if redo or not (md / "audio_hits.parquet").exists():
+    wav, hits = md / "audio.wav", md / "audio_hits.parquet"
+    if redo or not hits.exists() or hits.stat().st_mtime < wav.stat().st_mtime:      # sonido vuelto a sacar: los de antes no valen
         log("buscando los golpes en el sonido")
         tmp = md / "audio_hits.tmp.parquet"
-        detect_hits(md / "audio.wav").to_parquet(tmp)
-        tmp.replace(md / "audio_hits.parquet")
+        detect_hits(wav).to_parquet(tmp)
+        tmp.replace(hits)
     return ""
 
 
@@ -291,6 +294,23 @@ READS_VIDEO = {"ingest", "jugadores", "bola", "bola_puntos", "video"}
 MARK = "@@"                      # marca de las líneas que el proceso le manda a la cola
 
 
+@contextmanager
+def _alone(md: MatchDir, wait: float = 5):
+    """Dos programas abiertos a la vez no pueden analizar el mismo partido: se pisarían los archivos. Se espera un poco
+    por si el otro se está cerrando; el candado lo suelta el sistema aunque el proceso muera de golpe."""
+    with open(md / ".analizando", "w") as f:
+        limit = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > limit:
+                    raise RuntimeError("este partido ya se está analizando en otra ventana: espera a que acabe")
+                time.sleep(.2)
+        yield
+
+
 def run_step(md: MatchDir, step: str, redo: bool) -> int:
     """Lo que ejecuta `padel paso`: un paso, con el progreso por la salida estándar."""
     _die_with_parent()
@@ -301,7 +321,8 @@ def run_step(md: MatchDir, step: str, redo: bool) -> int:
             if lost and (redo or not _done(md, step)):
                 raise FileNotFoundError("no encuentro " + ", ".join(p.name for p in lost)
                                         + ". Conecta el disco o usa «Buscar los vídeos»")
-        say("ok", RUN[step](md, redo, lambda m: say("log", m)) or "")
+        with _alone(md):
+            say("ok", RUN[step](md, redo, lambda m: say("log", m)) or "")
         return 0
     except NeedsUser as e:
         say("usuario", e)

@@ -416,6 +416,49 @@ def fit_camera(img: np.ndarray) -> np.ndarray | None:
     return None if check(img, P) else P / np.linalg.norm(P[2, :3])
 
 
+# curvaturas que se prueban si la imagen no encaja recta (gran angular)
+LENSES = (-0.15, -0.25, -0.35, -0.5, -0.65)
+
+
+def bend(q, lens: float, size: tuple[int, int]) -> np.ndarray:
+    """De la imagen enderezada a la de verdad, curvada por la lente: r_recta = r / (1 + lens·r²), con r en medias
+    anchuras desde el centro."""
+    c = np.array(size) / 2
+    u = (np.asarray(q, float) - c) / c[0]
+    r2 = (u ** 2).sum(axis=-1, keepdims=True)
+    return c + u * 2 / (1 + np.sqrt(np.maximum(1 - 4 * lens * r2, 0))) * c[0]
+
+
+def straighten(img: np.ndarray, lens: float) -> np.ndarray:
+    h, w = img.shape[:2]
+    m = bend(np.stack(np.meshgrid(np.arange(w), np.arange(h)), -1), lens, (w, h)).astype(np.float32)
+    return cv2.remap(img, m[..., 0], m[..., 1], cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+
+
+def fit_lens(img: np.ndarray) -> tuple[np.ndarray, float] | None:
+    """Cámara y curvatura de la lente. Primero sin curvar; si no encaja, enderezando la imagen: con un gran angular
+    las líneas salen curvas y ninguna cámara normal cae encima. Con la curvatura mal puesta tampoco pasa `check`."""
+    P = fit_camera(img)
+    if P is not None:
+        return P, 0.0
+    tried: dict[float, tuple[float, np.ndarray]] = {}
+
+    def attempt(lens: float) -> None:
+        flat = straighten(img, lens)
+        if (P := fit_camera(flat)) is not None:
+            e = _evidence(_ridges(flat), P)
+            tried[lens] = _score(e) + 2 * e["saque_cercano"], P        # la línea que más se curva es la que manda
+    for lens in LENSES:
+        attempt(lens)
+    if not tried:
+        return None
+    best = max(tried, key=lambda k: tried[k][0])
+    for lens in (best - 0.05, best + 0.05):         # afinar alrededor de la mejor
+        attempt(round(lens, 3))
+    best = max(tried, key=lambda k: tried[k][0])
+    return tried[best][1], best
+
+
 def camera_from_H(Hm, size=(W, H)) -> np.ndarray | None:
     """Cámara completa P (3x4) a partir de la del suelo, suponiendo píxeles cuadrados y el centro óptico en el
     centro de la imagen (lo normal): de ahí se saca la focal y la orientación. Sirve para dibujar red y
@@ -454,26 +497,27 @@ def auto_calibrate(md: MatchDir) -> dict | None:
     """Calibra la pista sola a partir del fondo del vídeo. Devuelve lo guardado en court.json, o None (sin
     guardar nada) si no hay una cámara que encaje con todas las líneas: entonces la tiene que marcar el usuario."""
     img = background(md)
-    P = fit_camera(img)
-    if P is None:
+    fit = fit_lens(img)
+    if fit is None:
         return None
-    return save(md, points_from_H(np.linalg.inv(P[:, [0, 1, 3]]), P, (img.shape[1], img.shape[0])),
+    return save(md, points_from_H(np.linalg.inv(fit[0][:, [0, 1, 3]]), fit[0], (img.shape[1], img.shape[0]), fit[1]),
                 note="automática (ajustada a las líneas de la pista); revísala en la web")
 
 
-def points_from_H(Hm, P=None, size=(W, H)) -> dict[str, list[float]]:
+def points_from_H(Hm, P=None, size=(W, H), lens: float = 0.0) -> dict[str, list[float]]:
     """Posición en la imagen de los puntos de referencia que caen dentro (o cerca) del encuadre: los del
-    suelo con la homografía y, si hay cámara completa P, también los de la red y los cristales."""
+    suelo con la homografía y, si hay cámara completa P, también los de la red y los cristales. `lens`: Hm y P son
+    de la imagen enderezada con esa curvatura (`fit_lens`), y se devuelven en la de verdad."""
     Hi = np.linalg.inv(np.asarray(Hm))
     w, h = size
     out = {}
     for name, xy in COURT_POINTS.items():
-        x, y = cv2.perspectiveTransform(np.float32([[xy]]), Hi)[0, 0]
+        x, y = bend(cv2.perspectiveTransform(np.float32([[xy]]), Hi)[0, 0], lens, size)
         if -40 <= x <= w + 40 and -40 <= y <= h + 40:
             out[name] = [round(float(x), 1), round(float(y), 1)]
     if P is not None:
         for name, xyz in HEIGHT_POINTS.items():
-            x, y = project(P, [xyz])[0]
+            x, y = bend(project(P, [xyz])[0], lens, size)
             if 0 <= x <= w and 0 <= y <= h:
                 out[name] = [round(float(x), 1), round(float(y), 1)]
     return out

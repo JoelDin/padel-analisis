@@ -84,18 +84,20 @@ El resumen de cada partido dice siempre qué toca ahora.
 
 | Parte | Resultado medido |
 |---|---|
-| **Encontrar los puntos** | 254 de 262 (97 %) en partidos que no había visto, con 9 de más |
-| **Dónde empieza y acaba cada uno** | En el 89 % de los puntos está todo en su sitio: el inicio a menos de 1,5 s y el final a menos de 3 s |
+| **Encontrar los puntos** | 310 de 318 (97 %) en partidos que no había visto, con 10 de más |
+| **Dónde empieza y acaba cada uno** | En el 91 % de los puntos está todo en su sitio: el inicio a menos de 1,5 s y el final a menos de 3 s |
 | **Saber de cuáles dudar** | Pregunta por 1 de cada 10 puntos en el partido más claro y por 1 de cada 3 en los más difíciles; de los demás, 9 de cada 10 están bien del todo. También pregunta si ve jugar un rato, o un saque suelto, y no ha encontrado el punto |
-| **Reconocer la pista** | De 27 cámaras probadas, 13 solas y bien. En el resto no se lo inventa: pide marcarla |
+| **Reconocer la pista** | De 27 cámaras probadas, 13 solas y bien; en el resto no se lo inventa: pide marcarla. Después se añadió el gran angular: de dos cámaras así, una encaja clavada y en la otra hay hasta 1 m de error cerca de la cámara |
 | **Marcador** | Cuadra en 99 de 100 puntos con los ganadores dichos a mano. Con la mitad sin responder, acierta el 67 % |
 | **Proponer quién ganó, por la bola** | 57 %: todavía no sirve para fiarse. El detector de bola no viene incluido: hay que entrenarlo |
 
-Los puntos se han medido con cuatro partidos en dos pistas (uno etiquetado entero y trozos de los otros tres),
+Los puntos se han medido con seis partidos en dos pistas (uno etiquetado entero y trozos de los otros cinco),
 analizando cada uno con lo aprendido solo de los demás: es lo que pasa al meter un vídeo nuevo. En la pista más
-ruidosa, donde se oye la de al lado, acierta menos (81 % del todo bien) que en la tranquila (94 %). Los
-ajustes finos se eligieron con estos mismos partidos, así que en uno nuevo puede salir algo peor. Lo que
-corriges al revisar se usa para aprender, así que los siguientes partidos salen mejor.
+ruidosa, donde se oye la de al lado, acierta menos (84 % del todo bien) que en la tranquila (95 %). Los ajustes
+finos se eligieron con estos mismos partidos, así que en uno nuevo puede salir algo peor. En un séptimo partido
+grabado con ojo de pez, del que no ha aprendido nada, encontró los 24 puntos, 22 del todo bien y con 2 de más
+(partió un punto de minuto y medio en tres), aunque la forma de ver a los jugadores se mejoró mirando ese vídeo.
+Lo que corriges al revisar se usa para aprender, así que los siguientes partidos salen mejor.
 
 ### Lo que falta
 
@@ -123,7 +125,7 @@ desde la aplicación, y cada uno se puede repetir por separado.
 | # | Paso | Cómo lo hace | Código |
 |---|---|---|---|
 | 1 | **Preparar el vídeo** | Saca los metadatos, el audio en mono a 48 kHz y una copia reducida (1280 px de ancho) para analizar, decodificando y codificando en la GPU (NVDEC/NVENC). Varios archivos seguidos se tratan como un único partido. | `ingest.py`, `video.py` |
-| 2 | **Calibrar la pista** | Busca las líneas de la pista en la imagen y ajusta una cámara que encaje con ellas, para pasar de píxeles a metros (pista de 10 × 20 m). Si no encaja, no guarda nada y pide marcarla en la pestaña Pista. | `court.py` |
+| 2 | **Calibrar la pista** | Busca las líneas de la pista en la imagen y ajusta una cámara que encaje con ellas, para pasar de píxeles a metros (pista de 10 × 20 m). Si el vídeo es de gran angular y las líneas salen curvas, endereza antes la imagen. Si no encaja, no guarda nada y pide marcarla en la pestaña Pista. | `court.py` |
 | 3 | **Detectar jugadores** | YOLO11-pose en tres pasadas por fotograma: imagen completa para el lado cercano, la mitad lejana ampliada ×2 y la franja del fondo ampliada ×3, para no perder a los jugadores lejanos. Los pies se pasan a metros con la homografía. | `perception/players.py` |
 | 4 | **Oír los golpes** | El golpe de pala es un sonido seco entre ~0,8 y 6 kHz: se calcula el *spectral flux* en esa banda, se normaliza (mediana/MAD) y se buscan picos. | `perception/audio_hits.py` |
 | 5 | **Detectar los puntos** | Un clasificador decide cada 0,5 s si se está jugando y otro si cada golpe es un saque, mirando los golpes cercanos y cómo están colocados los jugadores (en proporción a cómo se mueven en ese vídeo, para que dé igual la cámara). Luego se busca el reparto de puntos más probable de todo el partido a la vez, se unen los primeros saques fallados y se calcula cuánto fiarse de cada punto. Aprende también de lo que corriges. | `events/features.py`, `events/points.py`, `events/model.py`, `events/labels.py` |

@@ -24,7 +24,7 @@ from padel.config import MatchDir
 from padel.events import ends, labels
 from padel.events.features import grid, grid_features, labels_on_grid, player_frames
 from padel.events.labels import Labels
-from padel.events.points import PointParams, detect_points, heard, hit_features, missed, noisy, serve_targets
+from padel.events.points import PointParams, detect_points, heard, hit_features, missed, noisy, serve_targets, trim_edges
 from padel.perception.tables import read_hits, read_players
 
 BUNDLED = Path(__file__).with_name("entrenamiento.npz")
@@ -280,11 +280,8 @@ def find(video_id: str, params: PointParams = PointParams()) -> dict:
     pts = fix_ends(target, pred, pts)
     m = target.md.match
     pts = [p for p in pts if p["start"] >= m.start_time - 1.0 and m.counts(p["start"] + 0.15)]
-    # antes del primer saque claro y después del último: colocar/recoger la cámara, peloteo (si el usuario
-    # ya dijo cuándo empieza y acaba cada set, eso manda: con una cámara nueva puede no haber saques claros)
-    sure = [i for i, p in enumerate(pts) if p["p_serve"] >= 0.5]
-    if sure and not m.set_times:
-        pts = [p for i, p in enumerate(pts) if sure[0] <= i <= sure[-1] or p["p_serve"] >= 0.2]
+    if not m.set_times:                              # si el usuario ya dijo cuándo empieza y acaba cada set, eso manda
+        pts = trim_edges(pts)
     # un punto metido dentro de otro (saque repetido unido hacia atrás): se quedan como uno solo
     out: list[dict] = []
     for p in pts:

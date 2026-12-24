@@ -577,3 +577,35 @@ def test_un_punto_que_quiza_falta_solo_cuenta_si_se_dice_que_si(data):
     assert review.apply(md) == [(10.0, 20.0)] and labels.from_review(md).rallies == []
     review.put(md, d["key"], None)
     assert review.load(md) == {} and review.doubts(md)[0]["answer"] is None
+
+
+def test_dos_programas_no_analizan_a_la_vez_el_mismo_partido(data, monkeypatch, capsys):
+    from padel import pipeline
+
+    md, alone = make(), pipeline._alone
+    monkeypatch.setitem(pipeline.RUN, "pista", lambda *a: "bien")
+    monkeypatch.setattr(pipeline, "_alone", lambda md: alone(md, wait=0))
+    with alone(md):
+        assert pipeline.run_step(md, "pista", False) == 1
+    assert "otra ventana" in capsys.readouterr().out
+    assert pipeline.run_step(md, "pista", False) == 0          # al acabar el otro, ya se puede
+
+
+def test_si_se_vuelve_a_sacar_el_sonido_se_vuelven_a_buscar_los_golpes(data, monkeypatch):
+    import os
+
+    import pandas as pd
+
+    from padel import pipeline
+    from padel.perception import audio_hits
+
+    md, n = make(), []
+    monkeypatch.setattr(audio_hits, "detect_hits", lambda p: n.append(p) or pd.DataFrame({"t": [1.0], "z": [1.0]}))
+    for f in ("audio.wav", "proxy.mp4"):
+        (md / f).write_bytes(b"x")
+    pipeline._ingest(md, False, print)
+    pipeline._ingest(md, False, print)
+    assert len(n) == 1
+    os.utime(md / "audio.wav", (2e9, 2e9))
+    pipeline._ingest(md, False, print)
+    assert len(n) == 2

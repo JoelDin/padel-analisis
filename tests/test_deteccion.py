@@ -13,7 +13,7 @@ from padel.config import Match, MatchDir
 from padel.events import ends, model, winner
 from padel.events.features import grid, grid_features, player_frames
 from padel.events.labels import from_review
-from padel.events.points import Certainty, decode, detect_points, glue, hit_features, missed, noisy, second_serve
+from padel.events.points import Certainty, decode, detect_points, glue, hit_features, missed, noisy, second_serve, trim_edges
 from padel.events.serve import merge_repeated_serves
 from padel.perception import audio_hits, ball, ball_track, identity, players
 from padel.perception.tables import HIT_COLS, PLAYER_COLS, empty, read_hits, read_players, write_parquet
@@ -68,6 +68,33 @@ def test_no_se_inventa_la_pista():
     noise = np.random.default_rng(1).integers(0, 255, (H, W, 3), np.uint8)
     for img in (np.zeros((H, W, 3), np.uint8), noise, render(center=False)):
         assert court.fit_camera(img) is None
+
+
+def curved(img, lens):
+    """Lo que grabaría un gran angular con esa curvatura."""
+    c, g = np.array([W / 2, H / 2]), np.stack(np.meshgrid(np.arange(W), np.arange(H)), -1)
+    u = (g - c) / c[0]
+    m = (c + u / (1 + lens * (u ** 2).sum(-1, keepdims=True)) * c[0]).astype(np.float32)
+    return cv2.remap(img, m[..., 0], m[..., 1], cv2.INTER_AREA, borderMode=cv2.BORDER_REPLICATE)
+
+
+def test_calibra_sola_con_gran_angular(md, monkeypatch):
+    """Las líneas salen curvas y ninguna cámara normal encaja: hay que enderezar la imagen, y los puntos que se guardan
+    son los de la imagen de verdad."""
+    img, lens = curved(render(), -0.25), -0.25
+    assert court.fit_camera(img) is None
+    monkeypatch.setattr(court, "background", lambda m, n=25: img)
+    monkeypatch.setattr(court, "LENSES", (-0.15, -0.3))      # probarlas todas tarda mucho
+    c = court.auto_calibrate(md)
+    good = court._pose(CAM, (W, H))
+    for name in ("saque_cercano_izq", "saque_cercano_T", "saque_lejano_T", "red_der"):
+        want = court.bend(court.project(good, [(*court.COURT_POINTS[name], 0)])[0], lens, (W, H))
+        assert np.linalg.norm(np.array(c["points"][name]) - want) < 10, name
+    assert max(c["reproj_error_m"].values()) < 1.0          # lo que se deja al pasar a metros sin contar la curva
+
+
+def test_con_gran_angular_tampoco_se_inventa_la_pista():
+    assert court.fit_lens(curved(render(center=False), -0.25)) is None
 
 
 def test_una_calibracion_mala_se_rechaza():
@@ -183,6 +210,15 @@ def test_jugadores(match_with_video):
     assert players.stale(md)
     (md / "players_crops.json").write_text("[[1,")
     assert not players.stale(md)
+
+
+def test_con_gran_angular_se_amplia_tambien_la_red():
+    """Con la pista pequeña en la imagen, el jugador cercano que está en la red también se busca ampliado."""
+    zoom = lambda k: np.linalg.inv(np.array([[60 * k, 0, 340], [0, -25 * k, 700], [0, 0, 1.0]]))
+    assert len(players.crops_for(zoom(1))) == 2                       # 600 px de ancho a la altura de la red
+    assert players.crops_for(zoom(.6)) == [*players.FAR_CROPS, players.NET_CROP]
+    (x0, y0, x1, y1), scale, _, strip = players.far_crops(zoom(.6), 1920, 1080)[-1]
+    assert strip == (4.5, 10.5) and scale == 1.5 and 0 <= x0 < x1 <= 1920 and 0 <= y0 < y1 <= 1080
 
 
 def test_jugadores_con_la_gpu_llena(match_with_video):
@@ -338,6 +374,10 @@ def test_se_avisa_de_un_rato_de_juego_sin_punto():
     ht, serve = np.array([13.0, 20.0, 28.0, 35.0, 42.0]), np.array([.9, .1, .8, .6, .9])
     got = missed(t, on((28, 31)), pts, ht, serve)
     assert [(q["start"], q["end"], q["p_serve"]) for q in got] == [(27.85, 32.0, .8)]
+    # un saque dudoso seguido de juego, junto a un punto (caso real: saque de la pareja del fondo y resto a la red)
+    weak = [np.array([20.0, 21.0, 22.0]), np.array([.3, .01, .01])]
+    assert [q["start"] for q in missed(t, on((20, 23)), pts, *weak)] == [19.85]
+    assert missed(t, on((20, 21)) * .6, pts, *weak) == []
 
 
 def test_lo_seguro_que_es_un_punto():
@@ -345,6 +385,7 @@ def test_lo_seguro_que_es_un_punto():
     serve = np.array([.95, .02, .02, .95, .02, .02, .5, .02, .02])
     prob = np.where(((t >= 5) & (t <= 8)) | ((t >= 20) & (t <= 27)), .95, .05)
     sure = Certainty(t, prob, ht, serve)
+    assert np.flatnonzero(sure.starts() > .5).tolist() == [0, 3] and sure.starts().max() <= 1
     assert sure(4.85, 8.2) > .9 and sure(40.0, 45.0) == 0
     assert sure(19.85, 26.8, near_end=1) + sure(19.85, 23.3, near_end=1) <= 1.0001 and sure(19.85, 26.8) < sure(4.85, 8.2)      # ¿uno o dos?
     assert Certainty(t, prob, np.zeros(0), np.zeros(0))(1.0, 2.0) == 0
@@ -515,3 +556,10 @@ def test_identidad(md, monkeypatch):
     assert identity.load_crops(md) is None and identity.load_names(md) == {}
     with pytest.raises(ValueError):
         identity.save_names(md, None, {"A": ["a", "b"]})
+
+
+def test_lo_que_saca_la_pareja_del_fondo_al_final_no_se_tira():
+    """Los saques del fondo salen poco claros: solo sobra lo que no tiene ni rastro de saque (peloteo)."""
+    pts = [{"start": float(a), "p_serve": s} for a, s in ((60, .0), (100, .9), (150, .01), (200, .7), (240, .15), (280, .03), (320, .0))]
+    assert [p["start"] for p in trim_edges(pts)] == [100, 150, 200, 240, 280]
+    assert trim_edges(pts[2:3]) == pts[2:3]           # sin ningún saque claro no se sabe dónde empieza: se queda todo

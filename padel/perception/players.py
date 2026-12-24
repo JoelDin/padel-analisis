@@ -1,10 +1,12 @@
 """Detección de personas con pose (YOLO11-pose) y su posición en la pista en metros.
 
-Tres pasadas por frame, leyendo el ORIGINAL (1080p, decodificado en GPU):
+Tres pasadas por frame (cuatro con un gran angular), leyendo el ORIGINAL (1080p, decodificado en GPU):
 - imagen completa reducida a 720p (modelo m): jugadores del lado cercano;
 - mitad lejana recortada y ampliada x2 (modelo x): los del fondo que están en la red;
 - franja del fondo lejano ampliada x3 (modelo x): el sacador y los que restan al fondo, que miden
-  ~40 px, están detrás de la red y la malla y a menudo van de oscuro contra la pared oscura.
+  ~40 px, están detrás de la red y la malla y a menudo van de oscuro contra la pared oscura;
+- con un gran angular, la zona de la red del lado cercano ampliada (modelo m): en la imagen reducida, el que está en
+  la red sale tan pequeño que se perdía en 1 de cada 4 fotogramas.
 Se guarda todo (también la gente de fuera de la pista); el filtrado y la identidad van después.
 Coordenadas de imagen en píxeles del proxy (1280 de ancho, el alto según la proporción), igual que la calibración.
 """
@@ -32,6 +34,8 @@ ANALYSIS_FPS = 7.5
 BATCH = 8              # con 16 no va más rápido y ocupa 1 GB más en la GPU y 0,15 GB más de RAM
 # recortes de la mitad lejana: (rango de y en metros, ampliación, lote)
 FAR_CROPS = [((9.5, 21.5), 2.0, 16), ((15.5, 21.5), 3.0, 8)]
+NET_CROP = ((4.5, 10.5), 1.5, 8)
+NET_WIDTH = 470        # la pista a la altura de y=7 mide menos que esto (en píxeles del proxy) solo con gran angular: 410; el resto, 525-700
 PROXY_W = 1280
 L_ANKLE, R_ANKLE = 15, 16
 REF_W = 2304           # la ampliación del fondo es para vídeos hasta este ancho; con más (2.7K) se amplía menos: ve lo mismo y va 1,5 veces más rápido
@@ -195,15 +199,21 @@ def _prefetch(it, size: int):
         th.join(timeout=5)
 
 
-def far_crops(H: np.ndarray, w: int, h: int) -> list[tuple[tuple[int, int, int, int], float, int, float]]:
-    """(caja, ampliación, lote, y mínima) de cada recorte del fondo; error claro si la calibración los saca de
+def crops_for(H: np.ndarray) -> list[tuple[tuple[float, float], float, int]]:
+    """Las franjas de pista que hay que mirar ampliadas con esta cámara."""
+    a, b = cv2.perspectiveTransform(np.float32([[[0, 7], [10, 7]]]), np.linalg.inv(H))[0]
+    return FAR_CROPS + [NET_CROP] * bool(np.linalg.norm(b - a) < NET_WIDTH)
+
+
+def far_crops(H: np.ndarray, w: int, h: int) -> list[tuple[tuple[int, int, int, int], float, int, tuple[float, float]]]:
+    """(caja, ampliación, lote, franja) de cada recorte; error claro si la calibración los saca de
     la imagen (en vez de fallar a mitad o quedarse sin los jugadores del fondo)."""
     out = []
-    for yr, scale, bs in FAR_CROPS:
+    for yr, scale, bs in crops_for(H):
         x0, y0, x1, y1 = box = crop_box(H, w, h, yr)
         if x1 - x0 < 0.05 * w or y1 - y0 < 16:
             raise ValueError("la calibración pone el fondo de la pista fuera de la imagen: corrígela en la pestaña Pista")
-        out.append((box, min(scale * min(1.0, REF_W / w), MAX_SIDE / max(x1 - x0, y1 - y0)), bs, yr[0]))
+        out.append((box, min(scale * min(1.0, REF_W / w), MAX_SIDE / max(x1 - x0, y1 - y0)), bs, yr))
     return out
 
 
@@ -279,14 +289,16 @@ def detect_players(video: str, meta: dict, court_json: Path, out: Path, progress
     def flush(batch):
         dets = [[_dets(r, 1.0, (0, 0)) for r in
                  predict(near, 0, [im[0] for _, im in batch], BATCH, imgsz=1280, conf=0.25)]]
-        for c, ((x0, y0, _, y1), sc, bs, y_min) in enumerate(crops, 1):
+        for c, ((x0, y0, _, y1), sc, bs, (y_min, _)) in enumerate(crops, 1):
+            net = y_min < 9                                        # la red del lado cercano: solo los de este lado
             imgs = [im[c] for _, im in batch]
             imgsz = (max(imgs[0].shape[:2]) + 31) // 32 * 32       # sin volver a reducir el recorte
             res = []
-            for r in predict(far, c, imgs, bs, imgsz=imgsz, conf=0.1):
+            for r in predict(near if net else far, c, imgs, bs, imgsz=imgsz, conf=0.25 if net else 0.1):
                 b, cf, k = _dets(r, to_proxy / sc, (x0 * to_proxy, y0 * to_proxy))
                 # solo personas enteras de su franja (los que salen cortados por abajo son de otra franja)
-                ok = (b[:, 3] < y1 * to_proxy - 3) & (to_court(foot_points(b, k), H)[:, 1] > y_min - 0.5)
+                y = to_court(foot_points(b, k), H)[:, 1]
+                ok = (b[:, 3] < y1 * to_proxy - 3) & (y > y_min - 0.5) & (y < (10 if net else np.inf))
                 res.append((b[ok], cf[ok], k[ok]))
             dets.append(res)
         for n, (i, _) in enumerate(batch):
@@ -345,7 +357,7 @@ def stale(md) -> bool:
         meta = json.loads((md / "meta.json").read_text())
         old = np.array(json.loads(p.read_text()), float)
         H = np.array(json.loads(c.read_text())["H_img_to_court"])
-        now = np.array([crop_box(H, meta["width"], meta["height"], yr) for yr, _, _ in FAR_CROPS], float)
+        now = np.array([crop_box(H, meta["width"], meta["height"], yr) for yr, _, _ in crops_for(H)], float)
     except (OSError, ValueError, KeyError, np.linalg.LinAlgError):       # fichero que falta o a medias: no se sabe
         return False
     return now.shape != old.shape or bool(np.abs(now - old).max() > STALE_PX)

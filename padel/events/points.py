@@ -175,6 +175,12 @@ class Certainty:
             v = self.after[i + 1:self.hi[i] + 1] + self.close[i:self.hi[i]]
             self.after[i] = np.logaddexp(self.after[i + 1], np.logaddexp.reduce(v) + self.open[i])
 
+    def starts(self) -> np.ndarray:
+        """P(un punto empieza en este golpe), para cada golpe."""
+        n = len(self.ht)
+        v = [self.before[i] + self.open[i] + np.logaddexp.reduce(self.close[i:self.hi[i]] + self.after[i + 1:self.hi[i] + 1]) for i in range(n)]
+        return np.exp(np.minimum(np.array(v) - self.before[-1], 0.0)) if n else np.zeros(0)
+
     def __call__(self, start: float, end: float, near_start: float = 1.5, near_end: float = 3.0) -> float:
         total = -np.inf
         for i in np.flatnonzero(np.abs(self.ht - self.p.pre - start) <= near_start):
@@ -212,16 +218,26 @@ def detect_points(t: np.ndarray, prob: np.ndarray, hf: pd.DataFrame, p_serve: np
     return out
 
 
+def trim_edges(pts: list[dict], sure: float = 0.5, least: float = 0.02) -> list[dict]:
+    """Quita el peloteo de antes del primer saque claro y lo que hay después del último (recoger la cámara). Ahí basta
+    con que el saque se intuya: los de la pareja del fondo suelen salir poco claros, y si el partido (o el vídeo) acaba
+    sacando ella, no se pueden tirar todos sus puntos. En el peloteo no se intuye ninguno."""
+    ok = [i for i, p in enumerate(pts) if p["p_serve"] >= sure]
+    return [p for i, p in enumerate(pts) if ok[0] <= i <= ok[-1] or p["p_serve"] >= least] if ok else pts
+
+
 def missed(t: np.ndarray, prob: np.ndarray, pts: list[dict], ht: np.ndarray, p_serve: np.ndarray,
-           least: float = 2.0, alone: float = 8.0, clear: float = 0.35, second: float = 10.5) -> list[dict]:
+           least: float = 2.0, alone: float = 8.0, clear: float = 0.35, likely: float = 0.5, second: float = 10.5) -> list[dict]:
     """Ratos entre dos puntos en los que quizá falta otro. No se dan por puntos, se preguntan:
     - parece que se juega: suele ser que no se ha oído el saque. Si hay un punto a menos de `alone` s no se cuenta: es
       una falta de primer saque, o su final.
-    - se ha visto un saque (con `p_serve`) y no se juega: una doble falta, o un punto de un solo golpe. Si se vuelve a
+    - se ha visto un saque (con `p_serve`) y no se juega: una doble falta, o un punto de un solo golpe. También si no se
+      ve tan claro pero, contando lo que se juega después, es más fácil que haya punto que no (`likely`). Si se vuelve a
       sacar antes de `second` s era un primer saque fallado, y no falta nada."""
     out = []
+    serves = (p_serve >= clear) | (Certainty(t, prob, ht, p_serve).starts() >= likely)
     for a, b in zip(pts, pts[1:]):
-        lone = ht[(p_serve >= clear) & (ht > a["end"] + 3.0) & (ht < b["start"] - second)]
+        lone = ht[serves & (ht > a["end"] + 3.0) & (ht < b["start"] - second)]
         for k, s in enumerate(lone):
             if k == 0 or s - lone[k - 1] > second:
                 out.append({"start": float(s - 0.15), "end": float(s + 4.0), "p_serve": float(p_serve[ht == s].max())})
