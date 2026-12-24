@@ -21,9 +21,9 @@ from functools import lru_cache
 from pathlib import Path
 
 from padel.config import DATA_DIR, WEB, Match, MatchDir, write_atomic
-from padel.video import missing, parts
+from padel.video import missing, parts, there
 
-STEPS = [("ingest", "Preparar vídeo (audio, proxy y golpes)"),
+STEPS = [("ingest", "Preparar el vídeo"),
          ("pista", "Calibrar la pista"),
          ("jugadores", "Detectar jugadores"),
          ("puntos", "Detectar puntos"),
@@ -65,7 +65,7 @@ def _done(md: MatchDir, k: str) -> bool:
     if k == "ingest":
         return (md / "audio_hits.parquet").exists() and (md / "proxy.mp4").exists()
     if k == "video":
-        return output_video(md).exists()
+        return there(output_video(md))
     f = {"pista": "court.json", "jugadores": "players.parquet", "puntos": "points.json",
          "identidad": "identity/crops.parquet", "bola": "ball/clips.json", "bola_puntos": "winner_feats.parquet",
          "ligero": "ligero.mp4"}[k]
@@ -136,12 +136,15 @@ def output_dir(md: MatchDir, need: float = 0) -> Path:
     local = md / "resultados"
     v = parts(md.match.video)[0] if not _concat_lost(md) else None
     beside = v.with_name(f"{v.stem} - resultados") if v else local
-    options = [beside, local]
     last = _output_info(md).get("dir")
+    if v and last != str(beside) and there(beside / "puntos.mp4") and any(
+            _output_info(o).get("dir") == str(beside) for o in MatchDir.all() if o.id != md.id):
+        beside = v.with_name(f"{v.stem} - resultados ({md.id})")       # esa es de otro partido que empieza por el mismo archivo
+    options = [beside, local]
     if last:
         options.insert(0, Path(last))
     for d in options:
-        if (d / "puntos.mp4").exists() and (not need or _fits(d, need)):
+        if there(d / "puntos.mp4") and (not need or _fits(d, need)):
             return d
     return beside if v and _fits(beside, need) else local
 
@@ -152,8 +155,8 @@ def _concat_lost(md: MatchDir) -> bool:
 
 
 def _fits(d: Path, need: float) -> bool:
-    base = d if d.exists() else d.parent
     try:
+        base = d if d.exists() else d.parent
         return base.is_dir() and os.access(base, os.W_OK) and shutil.disk_usage(base).free > need + 1e9 * bool(need)
     except OSError:
         return False
@@ -182,7 +185,7 @@ def signature(md: MatchDir) -> str:
 
 def output_stale(md: MatchDir) -> bool:
     sig = _output_info(md).get("signature")
-    return bool(sig) and output_video(md).exists() and sig != signature(md)
+    return bool(sig) and there(output_video(md)) and sig != signature(md)
 
 
 # ── pasos (cada uno corre en su propio proceso) ─────────────────────
@@ -264,7 +267,7 @@ def _bola(md: MatchDir, redo: bool, log) -> str:
 def _video(md: MatchDir, redo: bool, log) -> str:
     from padel import cli, review
 
-    if not redo and output_video(md).exists():
+    if not redo and there(output_video(md)):
         return f"ya está: {output_video(md).name}"
     segs = review.apply(md)
     if not segs:
@@ -323,8 +326,10 @@ def _explain(e: Exception) -> str:
 
 def _die_with_parent() -> None:
     """Si la aplicación se cierra (aunque sea de golpe), este proceso y sus ffmpeg se paran."""
-    if os.environ.get("PADEL_PARENT") != str(os.getppid()):
+    if not os.environ.get("PADEL_PARENT"):
         return
+    if os.environ["PADEL_PARENT"] != str(os.getppid()):        # se ha cerrado mientras este proceso arrancaba
+        raise SystemExit(1)
 
     def watch():
         parent = os.getppid()
@@ -389,7 +394,8 @@ def _job_of(mid: str) -> tuple[Job | None, bool]:
 
 def busy_with() -> str | None:
     with _cv:
-        return _current.md.id if _current else None
+        job = _current or next(iter(_queue), None)        # entre un trabajo y el siguiente también hay trabajo
+        return job.md.id if job else None
 
 
 def start(md: MatchDir, steps: list[str] | None = None, redo: bool = False) -> bool:
@@ -466,7 +472,10 @@ def _work() -> None:
 
             traceback.print_exc()
             if _current.step:
-                _save_step(_current.md, _current.step, "error", _explain(e))
+                try:
+                    _save_step(_current.md, _current.step, "error", _explain(e))
+                except OSError:              # disco lleno: no se puede ni apuntar el fallo, pero los demás siguen
+                    traceback.print_exc()
         finally:
             with _cv:
                 _current = None
@@ -533,18 +542,25 @@ def _run_job(job: Job) -> None:
             if job.cancelled:
                 _kill(proc)
         result, tail = None, []
-        with open(job.md / "registro.log", "a") as reg:
-            reg.write(f"\n── {time.strftime('%Y-%m-%d %H:%M:%S')} {k}\n")
-            for line in proc.stdout:
-                kind, _, txt = line.strip().partition(" ")
-                if kind == MARK + "log":
-                    job.log(txt)
-                elif kind.startswith(MARK):
-                    result = (kind[len(MARK):], txt)
-                elif line.strip():
-                    reg.write(line)
-                    tail = (tail + [line.strip()])[-5:]
+        try:
+            with open(job.md / "registro.log", "a") as reg:
+                reg.write(f"\n── {time.strftime('%Y-%m-%d %H:%M:%S')} {k}\n")
+                for line in proc.stdout:
+                    kind, _, txt = line.strip().partition(" ")
+                    if kind == MARK + "log":
+                        job.log(txt)
+                    elif kind.startswith(MARK):
+                        result = (kind[len(MARK):], txt)
+                    elif line.strip():
+                        reg.write(line)
+                        tail = (tail + [line.strip()])[-5:]
+        except BaseException:                # disco lleno…: que no siga trabajando sin nadie que lo mire
+            _kill(proc)
+            proc.wait()
+            raise
         code = proc.wait()
+        if k == "video" and code:
+            _tidy(job.md)
         with _cv:
             job.proc = None
         if job.cancelled:
@@ -561,6 +577,17 @@ def _run_job(job: Job) -> None:
                 (tail[-1] if tail else f"código {code}")
             _save_step(job.md, k, "error", why)
             return
+
+
+def _tidy(md: MatchDir) -> None:
+    """Lo que deja a medias un montaje parado o fallido puede ocupar varios GB junto al vídeo original."""
+    from padel.render.cut import _clean_stale
+
+    try:
+        for d in {output_dir(md), md / "resultados"}:
+            _clean_stale(d)
+    except (OSError, ValueError):            # disco desconectado: se limpia al volver a montarlo
+        pass
 
 
 def _skip(md: MatchDir, k: str) -> bool:

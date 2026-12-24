@@ -45,6 +45,9 @@ def _extract(md: MatchDir, cid: str, t0: float, fps: float) -> int:
 
 
 def make_clips(md: MatchDir, n: int = 60, seed: int = 0) -> list[dict]:
+    done = md / "ball" / "labels.json"
+    if done.exists() and any(json.loads(done.read_text()).values()):       # van por el nombre del clip: pasarían a otros fotogramas
+        raise ValueError("ya hay clips con la bola etiquetada: si se preparan otros, esas etiquetas dejan de valer")
     meta = json.loads((md / "meta.json").read_text())
     fps = meta["fps"]
     pts = json.loads((md / "points.json").read_text())["points"]
@@ -84,6 +87,7 @@ def add_end_clips(md: MatchDir, n: int = 40, seed: int = 1) -> list[dict]:
     out_dir = ball_dir(md)
     clips = json.loads((out_dir / "clips.json").read_text())
     used = {c["point_start"] for c in clips}
+    first = 1 + max((int(c["id"][1:]) for c in clips), default=-1)       # puede haber huecos: contar no basta
     pts = [p for p in json.loads((md / "points.json").read_text())["points"]
            if p["end"] - p["start"] >= 3.0 and p["start"] not in used]
     rnd = random.Random(seed)
@@ -95,7 +99,7 @@ def add_end_clips(md: MatchDir, n: int = 40, seed: int = 1) -> list[dict]:
         if not len(h):
             continue
         t0 = max(p["start"], h[-1] + 0.5 - dur)          # el último golpe y lo que hace la bola después
-        cid = f"c{len(clips) + len(new):03d}"
+        cid = f"c{first + len(new):03d}"
         t0 = max(0.0, t0)
         got = _extract(md, cid, t0, fps)
         if got < 3:                          # hacen falta tres seguidos

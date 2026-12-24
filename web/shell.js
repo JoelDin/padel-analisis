@@ -8,7 +8,8 @@ $('retry').onclick = () => location.reload();
 const videos = new Map();
 const store = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('videos', { create: true });
 async function loadVideos() {
-  try { for await (const [name, h] of (await store()).entries()) videos.set(decodeURIComponent(name), await h.getFile()); } catch { /* sin almacén: solo en memoria */ }
+  try { for await (const [name, h] of (await store()).entries()) { const f = await h.getFile(); if (f.size) videos.set(decodeURIComponent(name), f); } }      // vacío: no cupo al guardarlo
+  catch { /* sin almacén: solo en memoria */ }
 }
 async function keepVideo(id, blob) {
   videos.set(id, blob);
@@ -70,8 +71,10 @@ async function demo() {
   return importMatch(await r.blob());
 }
 
+let decide; const owner = new Promise(ok => { decide = ok; });       // ¿es esta la pestaña que tiene Python?
 navigator.serviceWorker?.addEventListener('message', async e => {
   const m = e.data, port = e.ports[0]; if (!port) return;
+  if (!await owner) return port.postMessage({ skip: true, error: 'está abierta en otra pestaña' });
   try {
     if (m.kind === 'video') return port.postMessage({ blob: videos.get(m.id) || null });
     const r = m.method === 'POST' && m.path === '/api/import' ? await importMatch(m.body) : m.method === 'POST' && m.path === '/api/demo' ? await demo() : await http(m);
@@ -88,7 +91,8 @@ async function boot() {
   if (!('serviceWorker' in navigator) || !window.WebAssembly) return fail('Este navegador no puede abrir la aplicación. Prueba con Chrome, Edge, Firefox o Safari actualizados (y sin modo privado).');
   // una sola pestaña a la vez: dos escribirían los mismos datos y se perderían respuestas
   if (navigator.locks && !await new Promise(ok => navigator.locks.request('padel', { ifAvailable: true }, l => { ok(!!l); return l && new Promise(() => {}); })))
-    return fail('Ya la tienes abierta en otra pestaña. Ciérrala y reintenta.');
+    { decide(false); return fail('Ya la tienes abierta en otra pestaña. Ciérrala y reintenta.'); }
+  decide(true);
   try {
     await navigator.serviceWorker.register('sw.js');
     await navigator.serviceWorker.ready;

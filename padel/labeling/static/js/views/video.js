@@ -33,7 +33,7 @@ async function mark(set, edge, t) {
 }
 function tick(t) {
   if (!T || !root) return; tl.cursor(t);
-  const i = P().findIndex(([a, b]) => t >= a - 1 && t <= b + 1), n = i >= 0 ? i : null;
+  const i = P().findLastIndex(([a, b]) => t >= a - 1 && t <= b + 1), n = i >= 0 ? i : null;
   // saltar los descansos: al salir de un punto, al siguiente (solo mientras corre el vídeo)
   if (skip && !player.paused && i < 0 && P().length) { const nx = P().find(([a]) => a > t); if (nx && nx[0] - t > 2.5) { player.seek(nx[0] - 0.8); return; } if (!nx && t > P().at(-1)[1] + 1 && gone !== t) { gone = t; player.pause(); return; } }
   if (n === cur) return; cur = n;

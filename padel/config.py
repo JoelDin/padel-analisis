@@ -86,7 +86,11 @@ class MatchDir:
 
     @property
     def match(self) -> Match:
-        return Match.model_validate_json((self / "match.json").read_text())
+        m = Match.model_validate_json((self / "match.json").read_text())
+        mine = self / "videos.ffconcat"         # la lista de vídeos es la de esta carpeta, aunque se haya copiado o movido
+        if Path(m.video).name == mine.name and m.video != str(mine) and mine.exists():
+            m.video = str(mine)
+        return m
 
     def save_match(self, match: Match) -> None:
         self.root.mkdir(parents=True, exist_ok=True)

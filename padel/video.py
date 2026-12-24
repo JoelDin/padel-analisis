@@ -112,11 +112,19 @@ def parts(video: str | Path) -> list[Path]:
     return out
 
 
+def there(p: Path) -> bool:
+    """¿Está ese archivo? Con el disco a medio desconectar, preguntar ya da error: cuenta como que no."""
+    try:
+        return p.is_file()
+    except OSError:
+        return False
+
+
 def missing(video: str | Path) -> list[Path]:
     """Archivos del partido que ya no están donde estaban (movidos, borrados o disco sin conectar)."""
     try:
-        return [p for p in parts(video) if not p.is_file()]
-    except FileNotFoundError:
+        return [p for p in parts(video) if not there(p)]
+    except OSError:
         return [Path(video)]
 
 

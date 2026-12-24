@@ -155,7 +155,7 @@ def doubts(md: MatchDir) -> list[dict]:
                         "why": ["lo ajustaste a mano y ahora no se detecta: se usa lo que marcaste"]})
     for k, r in added(review):
         out.append({"n": "nuevo", "key": k, "start": r["t0"], "end": r["t1"], "added": True,
-                    "why": ["añadido a mano: pon dónde empieza y acaba (o «Borrar mi respuesta» para quitarlo)"],
+                    "why": ["añadido a mano: pon dónde empieza y acaba (o «Borrar» para quitarlo)"],
                     "answer": r})
     return sorted(out, key=lambda d: d["start"])
 

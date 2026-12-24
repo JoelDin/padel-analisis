@@ -6,15 +6,19 @@ self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
 
 const text = (status, detail) => new Response(JSON.stringify({ detail }), { status, headers: { 'content-type': 'application/json' } });
 
-async function shell() {
+async function shells() {
   const all = await self.clients.matchAll({ includeUncontrolled: true, type: 'window' });
-  return all.find(c => { const p = new URL(c.url).pathname; return p.startsWith(SCOPE) && !p.startsWith(APP); });
+  return all.filter(c => { const p = new URL(c.url).pathname; return p.startsWith(SCOPE) && !p.startsWith(APP); });
 }
-function ask(client, msg) {
+// Puede haber más de una pestaña abierta, pero solo una tiene Python: las demás contestan `skip`.
+function ask(clients, msg) {
   return new Promise((ok, bad) => {
-    const ch = new MessageChannel(), t = setTimeout(() => bad(new Error('sin respuesta')), 180000);
-    ch.port1.onmessage = e => { clearTimeout(t); e.data.error ? bad(new Error(e.data.error)) : ok(e.data); };
-    client.postMessage(msg, [ch.port2]);
+    const t = setTimeout(() => bad(new Error('sin respuesta')), 180000); let left = clients.length;
+    for (const c of clients) {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = e => { if (e.data.skip && --left) return; clearTimeout(t); e.data.error ? bad(new Error(e.data.error)) : ok(e.data); };
+      c.postMessage(msg, [ch.port2]);
+    }
   });
 }
 function range(blob, header) {
@@ -27,16 +31,16 @@ function range(blob, header) {
   return new Response(blob.slice(a, b + 1), { status: 206, headers: { ...base, 'content-length': b - a + 1, 'content-range': `bytes ${a}-${b}/${blob.size}` } });
 }
 async function handle(req) {
-  const url = new URL(req.url), client = await shell();
-  if (!client) return req.mode === 'navigate' ? Response.redirect(SCOPE + '#' + url.pathname.slice(SCOPE.length) + url.hash) : text(503, 'La aplicación se ha cerrado: recarga la página.');
+  const url = new URL(req.url), clients = await shells();
+  if (!clients.length) return req.mode === 'navigate' ? Response.redirect(SCOPE + '#' + url.pathname.slice(SCOPE.length) + url.hash) : text(503, 'La aplicación se ha cerrado: recarga la página.');
   const path = '/' + url.pathname.slice(APP.length), v = /^\/m\/([^/]+)\/video$/.exec(path);
   try {
     if (v) {
-      const r = await ask(client, { kind: 'video', id: decodeURIComponent(v[1]) });
+      const r = await ask(clients, { kind: 'video', id: decodeURIComponent(v[1]) });
       return r.blob ? range(r.blob, req.headers.get('range')) : text(404, 'Falta el vídeo de este partido: elígelo con «Elegir el vídeo».');
     }
     const body = ['GET', 'HEAD'].includes(req.method) ? null : await req.blob();
-    const r = await ask(client, { kind: 'http', method: req.method, path, query: url.search.slice(1), type: req.headers.get('content-type') || '', body });
+    const r = await ask(clients, { kind: 'http', method: req.method, path, query: url.search.slice(1), type: req.headers.get('content-type') || '', body });
     return new Response(r.body, { status: r.status, headers: r.headers });
   } catch (e) { return text(500, 'La aplicación no ha respondido: ' + e.message); }
 }

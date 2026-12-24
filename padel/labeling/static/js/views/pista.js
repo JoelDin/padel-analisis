@@ -1,6 +1,6 @@
 // Pista: calibración. Se arrastran los puntos a su sitio y las líneas se recalculan al momento.
 import { html, put, icon, make, $, $$, dialog, toast, oops, plural, WEB } from '../core.js';
-import { ctx, get, putJ, run, busy, step, BASE } from '../ctx.js';
+import { ctx, get, putJ, run, busy, step, courtLost, BASE } from '../ctx.js';
 
 const LINES = [[[0, 0], [10, 0]], [[0, 20], [10, 20]], [[0, 0], [0, 20]], [[10, 0], [10, 20]], [[0, 3.05], [10, 3.05]], [[0, 16.95], [10, 16.95]], [[5, 3.05], [5, 16.95]], [[0, 10], [10, 10]]];
 const NAME = { fondo: 'Fondo', saque: 'Línea de saque', red: 'Red', lejano: 'lejano', cercano: 'cercano', izq: 'izquierda', der: 'derecha', T: 'centro', centro: 'centro', arriba: 'arriba', cristal: 'Cristal' };
@@ -124,11 +124,11 @@ function events() {
 const back = () => { if (undo.length) { cal = JSON.parse(undo.pop()); list(); draw(); } };
 const del = () => { if (sel && cal[sel]) { keep(); delete cal[sel]; list(); draw(); } };
 async function save() {
-  const b = $('#save', root), sent = snap(); b.disabled = true; let r;
+  const b = $('#save', root), sent = snap(), same = !changed(); b.disabled = true; let r;
   try { r = await putJ('/court', { points: cal }); } catch (e) { oops(e); draw(); return false; }
   saved = sent; draw(); ctx.refresh();
   if (r.resumed) { toast('Calibración guardada: el análisis sigue solo', { action: 'Verlo', onAction: () => ctx.go('resumen') }); return true; }
-  if (!ctx.status.has.players || !ctx.status.has.points) { toast('Calibración guardada'); return true; }
+  if (!ctx.status.has.players || !ctx.status.has.points || same && !r.players_stale) { toast('Calibración guardada'); return true; }
   if (WEB) { toast('Calibración guardada. Para volver a detectar los puntos con ella hace falta el programa del ordenador', { ms: 6000 }); return true; }
   const far = r.players_stale;
   const go = await dialog({ title: 'Calibración guardada', body: html`<p>${far ? 'La pista ha cambiado bastante, así que hay que volver a localizar a los jugadores y los puntos. Puede tardar horas.' : 'Conviene volver a detectar los puntos con la pista bien colocada. Tarda unos minutos.'} Tus respuestas se conservan.</p>`, actions: [{ label: 'Ahora no' }, { label: far ? 'Volver a analizar' : 'Volver a detectar los puntos', value: true, kind: 'main' }] });
@@ -145,7 +145,7 @@ export default {
     root = el; [PW, PH] = r.size; CP = r.court_points; HP = r.height_points; WALLS = r.walls; cal = Object.fromEntries(Object.entries(r.court?.points || {}).filter(([n]) => CP[n] || HP[n])); saved = snap();
     const auto = /^automática/.test(step('pista')?.msg || '');
     put(el, html`<div class="calib"><div class="vmain"><div class="vhead"><h1>Pista</h1><span class="muted ell" id="hint"></span></div>
-      ${!r.court ? html`<div class="note warn">${icon('alert')}<div class="grow"><b>No he podido encontrar la pista solo</b>Elige un punto de la lista y haz clic en la imagen donde esté. Con 4 bien repartidos ya se dibujan las líneas.</div></div>` : auto ? html`<div class="note">${icon('info')}<div class="grow"><b>La he colocado automáticamente</b>Si las líneas rojas caen encima de las de verdad, pulsa «Está bien». Si no, arrastra los puntos.</div></div>` : ''}
+      ${!r.court ? html`<div class="note warn">${icon('alert')}<div class="grow"><b>${courtLost() ? 'No he podido encontrar la pista solo' : 'Todavía no he buscado la pista'}</b>${courtLost() ? '' : 'Se coloca sola durante el análisis. Si prefieres hacerlo tú: '}${courtLost() ? 'E' : 'e'}lige un punto de la lista y haz clic en la imagen donde esté. Con 4 bien repartidos ya se dibujan las líneas.</div></div>` : auto ? html`<div class="note">${icon('info')}<div class="grow"><b>La he colocado automáticamente</b>Si las líneas rojas caen encima de las de verdad, pulsa «Está bien». Si no, arrastra los puntos.</div></div>` : ''}
       <div class="cvbox"><canvas id="cv"></canvas><div class="zoomer"><button class="btn icon sm" id="zout" title="Alejar" aria-label="Alejar">${icon('minus')}</button><button class="btn sm num" id="zfit" title="Ver la imagen entera"><span id="zval"></span></button><button class="btn icon sm" id="zin" title="Acercar" aria-label="Acercar">${icon('plus')}</button></div></div></div>
       <div class="vside"><div class="pad"><p id="calmsg"></p><div class="row"><button class="btn sm grow" id="undo">${icon('undo')}Deshacer</button><button class="btn sm grow" id="del">${icon('x')}Quitar punto</button></div>${r.court?.height_auto ? html`<p class="small muted">Los puntos azules los he calculado yo: ajústalos solo si las líneas azules no caen en la red y los cristales.</p>` : ''}</div>
       <div class="vlist" style="padding:6px" id="pts"></div><div class="pad" style="border-top:1px solid var(--line)"><button class="btn main" id="save">${icon('check')}${auto ? 'Está bien, guardar' : 'Guardar la pista'}</button><span class="small muted" id="dirty" aria-live="polite"></span></div></div></div>`);

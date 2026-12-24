@@ -12,7 +12,8 @@ const pt = () => G.points[gi], answered = p => !!p.answer?.winner;
 const both = t => teamName(t, G.teams);
 // ¿La respuesta está guardada con la clave de este punto? Si no, viene de tus etiquetas o de un punto que se movió.
 const own = p => !!p.answer && !p.answer.src && p.answer.start !== undefined && Number(p.answer.start).toFixed(2) === p.key;
-const conf = p => p.confidence === null || p.confidence === undefined ? '' : ` ${Math.round(p.confidence * 100)} %`;
+// por debajo de la mitad no es el modelo quien lo propone: es lo que encaja con el marcador
+const conf = p => !(p.confidence >= 0.5) ? '' : ` ${Math.round(p.confidence * 100)} %`;
 
 // la pista vista desde la cámara: quién está cerca, quién al fondo y quién saca
 function mini(p) {
@@ -71,12 +72,14 @@ const later = () => { edits++; clearTimeout(timer); timer = setTimeout(recalc, 7
 const save = (key, body) => putJ(`/winner/${encodeURIComponent(key)}`, body);
 
 async function set(fields, advance) {
-  const p = pt(); if (!p || busy) return;
+  const p = pt(); if (!root || !p || busy) return;
   // si la respuesta no estaba guardada con esta clave, se copia entera antes de cambiarla
   const mine = own(p), base = mine || !p.answer ? {} : { winner: p.answer.winner, by: p.answer.by, end_type: p.answer.end_type }, prev = mine ? { ...p.answer } : null;
   // quién y cómo ya dicen de quién es el punto: winner de Ana, para su pareja; error de Ana, para la otra
   const full = { ...(mine ? p.answer : base), ...fields };
-  if (!full.winner && full.by && full.end_type) { const t = G.teams.A.includes(full.by) ? 'A' : 'B', w = ['winner', 'smash'].includes(full.end_type); fields = { ...fields, winner: w ? t : t === 'A' ? 'B' : 'A' }; }
+  // (y si se corrige el quién o el cómo, el ganador que salió de ahí se corrige con ellos)
+  const says = a => { if (!a?.by || !a.end_type) return null; const t = G.teams.A.includes(a.by) ? 'A' : 'B'; return ['winner', 'smash'].includes(a.end_type) ? t : t === 'A' ? 'B' : 'A'; };
+  if (!fields.winner && says(full) && (!full.winner || full.winner === says(p.answer))) fields = { ...fields, winner: says(full) };
   busy = true; if (root) root.style.cursor = 'progress';
   try { await save(p.key, { ...base, ...fields, end: p.end }); }
   catch (e) { unsaved(e); return false; }           // no se avanza: la respuesta no está guardada
@@ -85,7 +88,7 @@ async function set(fields, advance) {
   undo.push({ kind: 'win', key: p.key, prev, shown: p.answer ? { ...p.answer } : null }); if (undo.length > 300) undo.shift();
   p.answer = { ...(mine ? p.answer : base), ...fields, start: +p.key, end: p.end };
   const all = G.points.every(answered);
-  if (advance && all && fields.winner) { show(false); later(); player.pause(); if (!prev?.winner) return celebrate(); }
+  if (advance && all && fields.winner) { show(false); later(); player.pause(); if (!prev?.winner) { celebrate(); return false; } }      // las teclas que esperaban ya no son de ningún punto
   else if (advance) { let n = G.points.findIndex((q, i) => i > gi && !answered(q)); if (n < 0) n = G.points.findIndex(q => !answered(q)); if (auto) gi = n >= 0 ? n : Math.min(gi + 1, G.points.length - 1); }
   show(advance && auto && !all); later();
 }

@@ -10,6 +10,8 @@ export const putJ = (p, body) => call(PATH + p, 'PUT', body);
 
 export const ctx = { status: null, match: null, results: null, go: null, refresh: () => {} };
 export const step = k => ctx.status?.steps?.[k];
+// la buscó y no la encontró (no es lo mismo que haberlo parado o no haber llegado a ese paso)
+export const courtLost = () => step('pista')?.state === 'pendiente' && !!step('pista').msg;
 export const teamName = (t, teams = ctx.match?.teams) => (teams?.[t] || [t]).join(' y ');
 export const named = () => !!ctx.match && !Object.values(ctx.match.teams).flat().some(n => /^[AB][12]$/.test(n));
 

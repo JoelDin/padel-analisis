@@ -290,3 +290,162 @@ def test_paginas_web_con_prefijo(web, data, monkeypatch):
         s = A._page(name)
         assert 'data-root="/padel/app"' in s and 'data-mode="web"' in s
         assert '"/static/' not in s and "'/static/" not in s, name
+
+
+def test_copia_de_los_datos_no_toca_los_originales(data, tmp_path):
+    """Una copia de la carpeta de un partido usa su propia lista de vídeos: reenlazarla no cambia la original."""
+    from padel.config import Match, MatchDir
+    from padel.video import relink
+
+    other = tmp_path / "otra" / "videos.ffconcat"
+    other.parent.mkdir()
+    other.write_text("ffconcat version 1.0\nfile '/viejo/a.mp4'\n")
+    md = MatchDir("copiado")
+    md.save_match(Match(video=str(other), teams={"A": ["a", "b"], "B": ["c", "d"]}))
+    (md / "videos.ffconcat").write_text(other.read_text())
+    relink(md, {"/viejo/a.mp4": "/nuevo/a.mp4"})
+    assert "/nuevo/a.mp4" in (md / "videos.ffconcat").read_text() and "/viejo/a.mp4" in other.read_text()
+
+
+def test_disco_desconectado_a_mitad(web, data, clips, monkeypatch):
+    """ffmpeg acaba «bien» si el disco desaparece mientras lee: un partido cortado no se puede dar por hecho."""
+    from padel import ingest as I, library
+
+    md = library.create([str(clips["parts"][0])])
+    real = I._ffmpeg
+    monkeypatch.setattr(I, "_ffmpeg", lambda args, d, p=None: real(["-t", "1", *args], d, p))
+    monkeypatch.setattr(I, "probe", lambda v, p=I.probe: {**p(v), "duration": 60.0})
+    with pytest.raises(RuntimeError, match="desconectado"):
+        I.ingest(md, md.match)
+    assert not (md / "proxy.mp4").exists() and not (md / "audio.wav").exists() and not list(md.root.glob("*.tmp.*"))
+
+
+# ── varias cosas a la vez ───────────────────────────────────────────
+def in_loop(coro, s=5):
+    """Corre `coro(cliente)` en su propio bucle. Si se queda colgado, falla en vez de colgar también los tests."""
+    import asyncio
+    import threading
+
+    import httpx
+
+    from padel.labeling import app as A
+
+    out = {}
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=A.app), base_url="http://testserver") as c:
+            out["r"] = await coro(c)
+    t = threading.Thread(target=lambda: asyncio.run(go()), daemon=True)
+    t.start()
+    t.join(s)
+    stuck = t.is_alive()
+    if stuck and A._answers_lock.locked():
+        A._answers_lock.release()
+        t.join(s)
+    assert not stuck, "la aplicación se ha quedado colgada"
+    return out["r"]
+
+
+def test_importar_mientras_se_responde(data, monkeypatch):
+    import asyncio
+    import threading
+
+    from padel import share
+
+    md, inside, finish = make(), threading.Event(), threading.Event()
+    (md / "points.json").write_text(json.dumps({"points": [{"start": 10.0, "end": 20.0, "p_serve": 1.0}]}))
+
+    def slow(_):
+        inside.set()
+        finish.wait(3)
+        return {"id": "p1"}
+    monkeypatch.setattr(share, "import_", slow)
+
+    async def both(c):
+        jobs = [asyncio.create_task(c.post("/api/import", content=b"x"))]
+        while not inside.is_set():
+            await asyncio.sleep(0.01)
+        jobs += [asyncio.create_task(c.put("/m/p1/winner/10.00", json={"winner": "A"})),
+                 asyncio.create_task(c.put("/m/p1/review/10.00", json={"verdict": "ok"}))]
+        await asyncio.sleep(0.2)
+        waiting = [j.done() for j in jobs], (await c.get("/api/ping")).status_code
+        finish.set()
+        return waiting, [r.status_code for r in await asyncio.gather(*jobs)]
+    assert in_loop(both) == (([False] * 3, 200), [200] * 3)
+    assert json.loads((md / "winners.json").read_text())["10.00"]["winner"] == "A"
+
+
+@pytest.mark.parametrize("bad", [{"set_times": [[50, 20]]}, {"known_result": [["seis", 3]]}, {"rules": {"side_change": "x"}}])
+def test_partido_no_valido_no_cambia_nada(web, data, bad):
+    md = make(teams={"A": ["Ana", "B2"], "B": ["Cris", "Dani"]})
+    (md / "winners.json").write_text(json.dumps({"1.00": {"winner": "A", "by": "B2"}}))
+    before = {p.name: p.read_text() for p in md.root.iterdir()}
+    assert web.put("/m/p1/match", json={**body(), **bad}).status_code == 422
+    assert {p.name: p.read_text() for p in md.root.iterdir()} == before
+
+
+def test_guardar_el_partido_no_pisa_lo_guardado_mientras_llega(data):
+    """El cuerpo llega a trozos: lo que se guarda entre medias (un set, el título) no se pierde."""
+    md = make()
+    raw = json.dumps(body()).encode()
+
+    async def slow(c):
+        async def parts():
+            yield raw[:5]
+            await c.put("/m/p1/set_time", json={"set": 1, "edge": "start", "t": 50})
+            await c.post("/m/p1/title", json={"title": "Final"})
+            yield raw[5:]
+        return (await c.put("/m/p1/match", content=parts())).status_code
+    assert in_loop(slow) == 200
+    m = md.match
+    assert (m.title, m.start_time, m.set_times, m.teams["A"]) == ("Final", 50, [(50, None)], ["Ana", "Bea"])
+
+
+@pytest.mark.parametrize("method, path, sent", [
+    ("PUT", "match", body()), ("POST", "title", {"title": "x"}), ("PUT", "set_time", {"set": 1, "edge": "start", "t": 5}),
+    ("POST", "review/add", {"t": 40}), ("PUT", "labels", {"rallies": []})])
+def test_los_cambios_van_de_uno_en_uno(web, data, method, path, sent):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from padel.labeling import app as A
+
+    md = make()
+    before = {p.name: p.read_text() for p in md.root.iterdir()}
+    with ThreadPoolExecutor(1) as pool:
+        with A._answers_lock:                       # otro cambio a medias
+            r = pool.submit(web.request, method, f"/m/p1/{path}", json=sent)
+            time.sleep(0.3)
+            assert not r.done() and {p.name: p.read_text() for p in md.root.iterdir()} == before
+        assert r.result(10).status_code == 200
+
+
+# ── lo siguiente que hay que hacer, y el disco a medio desconectar ──
+def test_disco_que_da_error_al_preguntar(web, data, monkeypatch):
+    from pathlib import Path
+
+    make()
+    real = Path.stat
+
+    def stat(self, **kw):
+        if str(self).startswith("/no/existe"):
+            raise PermissionError(13, "sin permiso", str(self))
+        return real(self, **kw)
+    monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr(Path, "is_file", lambda self: __import__("stat").S_ISREG(self.stat().st_mode) if str(self).startswith("/no/existe")
+                        else __import__("os").path.isfile(self))
+    s = web.get("/m/p1/status")
+    assert s.status_code == 200 and not s.json()["videos_ok"]
+    assert web.get("/api/matches").json()[0]["next"]["text"] == "Buscar los vídeos"
+    assert web.get("/m/p1/results").json()["files"] == []
+
+
+def test_lo_siguiente(data):
+    md = make(teams={"A": ["Ana", "Bea"], "B": ["Eva", "Lia"]})
+    steps = {k: {"state": "hecho", "msg": ""} for k, _ in pipeline.STEPS}
+    after = lambda pr, lost=[], **kw: library.next_step(md, md.match, {"running": False, "queued": False, "steps": {
+        **steps, **{k: dict(zip(("state", "msg"), v)) for k, v in kw.items()}}}, {"doubts": 0, "points": 9, "answered": 9, **pr}, lost)["text"]
+    assert after({}, pista=("cancelado", "lo has parado tú")) == "Seguir el análisis"
+    assert after({}, pista=("pendiente", "no la encuentro")) == "Marcar la pista"
+    lost = [md.match.video]                       # sin los originales se puede responder, pero no montar el vídeo
+    assert after({"answered": 3}, lost) == "Seguir diciendo quién ganó"
+    assert after({}, lost) == "Buscar los vídeos" and after({}) == "Montar el vídeo"

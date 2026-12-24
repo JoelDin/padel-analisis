@@ -1,6 +1,6 @@
 // Resumen: qué toca ahora (una sola cosa) y cómo va el análisis.
 import { html, put, icon, $, $$, courtArt, lasts, plural, ROOT, WEB, webNext, exportMatch, cap } from '../core.js';
-import { ctx, run, cancelRun, liveStep, named, step, noVideo, pickVideo, MID } from '../ctx.js';
+import { ctx, run, cancelRun, liveStep, named, step, courtLost, noVideo, pickVideo, MID } from '../ctx.js';
 import { relocate } from '../relocate.js';
 
 const ICON = { hecho: ['check', 'done'], 'en curso': ['wait', 'live'], 'en cola': ['clock', 'live'], error: ['alert', 'bad'], interrumpido: ['alert', 'warn'], cancelado: ['stop', 'warn'], pendiente: ['circle', ''] };
@@ -45,7 +45,7 @@ function mine(st) {
   const p = st.has.points, auto = /^automática/.test(step('pista')?.msg || '');
   const T = (tab, done, title, sub, wait) => row(done ? 'check' : wait ? 'circle' : 'next', done ? 'done' : wait ? '' : 'live', wait ? title : html`<a href="#${tab}">${title}</a>`, sub);
   return [
-    WEB ? '' : T('pista', st.has.court && !auto, st.next?.tab === 'pista' && !st.has.court ? 'Marcar la pista' : 'Revisar la pista', !st.has.court ? st.has.background && step('pista')?.msg && !st.running ? 'No la he encontrado solo: márcala tú' : 'Se propone sola durante el análisis' : auto ? 'Colocada automáticamente: comprueba que las líneas caen en su sitio' : '', !st.has.court && !st.has.background),
+    WEB ? '' : T('pista', st.has.court && !auto, st.next?.tab === 'pista' && !st.has.court ? 'Marcar la pista' : 'Revisar la pista', !st.has.court ? courtLost() ? 'No la he encontrado solo: márcala tú' : 'Se propone sola durante el análisis' : auto ? 'Colocada automáticamente: comprueba que las líneas caen en su sitio' : '', !st.has.court && !st.has.background),
     T('partido', named(), 'Quién juega y el resultado', named() ? `${Object.values(ctx.match.teams).map(t => t.join(' y ')).join(' contra ')}` : 'Nombres, reglas y sets'),
     T('dudosos', p && !st.doubts, 'Puntos dudosos', p ? st.doubts ? `Quedan ${st.doubts}` : 'Ninguno pendiente' : 'Cuando acabe el análisis', !p),
     T('ganador', p && st.answered >= st.points, 'Quién ganó cada punto', p ? `${st.answered} de ${st.points}` : 'Cuando acabe el análisis', !p),

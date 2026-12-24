@@ -163,6 +163,7 @@ document.addEventListener('keydown', e => {
   if (!info || (calOn && !' ,.'.includes(e.key) && !e.key.startsWith('Arrow'))) return;
   const k = e.key.toLowerCase(), t = v.currentTime;
   const digit = e.code.startsWith('Digit') ? +e.code.slice(5) : 0;
+  if (e.repeat && 'iopgd'.includes(k)) return;          // dejar la tecla pulsada no apunta varios puntos
   if (k === ' ') { v.paused ? v.play() : v.pause(); }
   else if (k === 'arrowleft') v.currentTime = t - (e.shiftKey ? 0.5 : 2);
   else if (k === 'arrowright') v.currentTime = t + (e.shiftKey ? 0.5 : 2);

@@ -14,7 +14,7 @@ from scipy import signal
 HOP_S = 0.005
 NFFT = 1024
 BAND_HZ = (800, 6000)
-CHUNK_FRAMES = 60_000  # 5 min por bloque
+CHUNK_FRAMES = 4_000   # 20 s por bloque: con más, gasta mucha memoria y va más lento
 
 
 def onset_strength(wav_path) -> tuple[np.ndarray, float]:

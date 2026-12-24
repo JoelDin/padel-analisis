@@ -63,6 +63,9 @@ def _others() -> bool:
     for f in WINDOWS.iterdir():
         try:
             os.kill(int(f.name), 0)
+            cmd = Path(f"/proc/{f.name}/cmdline")        # tras un apagón, ese número puede ser ya de otro programa
+            if cmd.exists() and b"padel" not in cmd.read_bytes():
+                raise ProcessLookupError
             alive = alive or int(f.name) != os.getpid()
         except (ValueError, ProcessLookupError):
             f.unlink(missing_ok=True)

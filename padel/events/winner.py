@@ -25,6 +25,7 @@ import pandas as pd
 
 from padel.config import MatchDir
 from padel.perception.tables import read_hits, read_players, write_parquet
+from padel.video import missing
 
 log = logging.getLogger(__name__)
 AUDIO_LAG = 0.08         # el sonido llega ~2–3 fotogramas después de verse el golpe
@@ -57,6 +58,8 @@ def track_points(md: MatchDir, points: list[dict], log=print) -> int:
     model = load_model() if todo else None
     for n, p in enumerate(todo):
         t, cands = detect_window(md, max(0.0, p["start"] - TRACK_PRE), p["end"] + TRACK_POST, model)
+        if missing(md.match.video):          # ha desaparecido mientras se leía: ffmpeg acaba sin error y con el punto a medias
+            raise RuntimeError("no se ha podido leer el vídeo: ¿se ha desconectado el disco? Vuelve a conectarlo y reinténtalo")
         rows = [(i, x, y, s) for i, c in enumerate(cands) for x, y, s in c]
         tmp = d / f".{p['key']}.{os.getpid()}.tmp.npz"
         np.savez_compressed(tmp, t=t, c=np.array(rows, np.float32).reshape(-1, 4))

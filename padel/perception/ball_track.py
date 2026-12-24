@@ -65,6 +65,8 @@ def _frames(video: str, t0: float, dur: float, size: tuple[int, int]):
         while True:
             buf = proc.stdout.read(W * H * 3)
             if len(buf) < W * H * 3:
+                if proc.wait():
+                    raise RuntimeError(f"no se pudo leer el vídeo en el minuto {t0 / 60:.0f}: ¿se ha desconectado el disco?")
                 break
             yield np.frombuffer(buf, np.uint8).reshape(H, W, 3)
     finally:

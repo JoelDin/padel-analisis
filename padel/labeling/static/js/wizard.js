@@ -35,10 +35,10 @@ export async function newMatch(folder) {
       }
       function drawFoot(busy) {
         if (step === 1) {
-          const t = total(), odd = infos.length > 1 && infos.every(Boolean) && new Set(infos.map(i => `${i.width}x${i.height}@${Math.round(i.fps)}`)).size > 1;
+          const t = total(), bad = sel.filter((v, i) => infos[i] === null), odd = infos.length > 1 && infos.every(Boolean) && new Set(infos.map(i => `${i.width}x${i.height}@${Math.round(i.fps)}`)).size > 1;
           put(foot, html`<div class="grow">${!sel.length ? html`<span class="muted">Elige el vídeo del partido. Si la cámara lo partió en varios archivos, elígelos todos.</span>` : html`<b>${plural(sel.length, 'vídeo elegido', 'vídeos elegidos')}</b><span class="muted">${t ? ` · ${lasts(t)} en total` : ''} · ${bytes(sel.reduce((a, v) => a + v.size, 0))}</span>
-            ${sel.length > 1 ? html`<div class="small ${odd ? 'warn' : 'muted'}">${odd ? 'No tienen la misma calidad: seguramente no son del mismo partido.' : 'Se juntarán seguidos, en el orden de los números.'}</div>` : ''}`}</div>
-            ${sel.length ? html`<button class="btn ghost" data-none>Quitar la selección</button>` : ''}<button class="btn main big" data-next ${sel.length ? '' : html`disabled`}>Siguiente${icon('next')}</button>`);
+            ${sel.length > 1 ? html`<div class="small ${odd ? 'warn' : 'muted'}">${odd ? 'No tienen la misma calidad: seguramente no son del mismo partido.' : 'Se juntarán seguidos, en el orden de los números.'}</div>` : ''}${bad.length ? html`<div class="small warn">No se puede leer ${bad.map(v => v.name).join(', ')}: puede que no se copiara entero.</div>` : ''}`}</div>
+            ${sel.length ? html`<button class="btn ghost" data-none>Quitar la selección</button>` : ''}<button class="btn main big" data-next ${sel.length && !bad.length ? '' : html`disabled`}>Siguiente${icon('next')}</button>`);
           $('[data-none]', foot)?.addEventListener('click', () => br.clear());
           $('[data-next]', foot).onclick = () => { step = 2; if (from !== br.folder?.path) { from = br.folder?.path; const g = guess(br.folder?.name); if (g && !data.A[0]) { data.A = g.teams.A; data.B = g.teams.B; if (g.result) data.sets = [0, 1, 2].map(i => g.result[i] || ['', '']); data.guessed = true; } } draw(); };
         } else {

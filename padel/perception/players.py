@@ -320,7 +320,7 @@ def detect_players(video: str, meta: dict, court_json: Path, out: Path, progress
         frames.close()
     if batch:
         flush(batch)
-    if n < 0.9 * total - 2 * ANALYSIS_FPS:
+    if total - n > max(3 * ANALYSIS_FPS, 0.01 * total):       # el disco se ha desconectado: ffmpeg acaba sin error
         raise RuntimeError(f"el vídeo se corta en el minuto {n / ANALYSIS_FPS / 60:.1f} de "
                            f"{total / ANALYSIS_FPS / 60:.1f}: el archivo está incompleto o dañado")
     pack()

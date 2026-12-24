@@ -5,7 +5,7 @@ import { player, Timeline, PLAY_KEYS } from '../player.js';
 
 // cada tecla cuenta en el instante en que se pulsa, aunque la anterior aún se esté guardando
 const fila = line(); let when = null;
-const q = f => { const t = player.t, d = cur(); return fila(async () => { if ([start, end, split].includes(f) && cur() !== d) return; when = t; try { return await f(); } finally { when = null; } }); };
+const q = f => { const t = player.t, d = cur(); return fila(async () => { if (!root || !$('.vlay', root) || [start, end, split].includes(f) && cur() !== d) return; when = t; try { return await f(); } finally { when = null; } }); };
 let root, L, di, DTL, tl, zoom, undo, busy, only;
 const cur = () => L[di], num = (a, b) => a - b;
 const zoomWin = d => { const a = d.answer || {}, s = a.start ?? d.start, e = a.end ?? d.end; return [Math.max(0, Math.min(s, d.start, ...(a.splits || [])) - 4), Math.max(e, d.end, ...(a.splits || [])) + 4]; };
@@ -52,7 +52,8 @@ async function send(d, next, advance) {
   try { await putJ(`/review/${encodeURIComponent(d.key)}`, next); } catch (e) { unsaved(e); return false; } finally { busy = false; if (root) root.style.cursor = ''; }
   if (!root) return true;
   undo.push({ key: d.key, prev }); d.answer = next; ctx.refresh();
-  if (advance) { const n = L.findIndex((x, i) => i > di && !x.answer), m = n >= 0 ? n : L.findIndex(x => !x.answer); if (m >= 0) di = m; else if (L.every(x => x.answer)) { list(); show(false); timeline(); player.pause(); finish(); return true; } }
+  if (advance) { const n = L.findIndex((x, i) => i > di && !x.answer), m = n >= 0 ? n : L.findIndex(x => !x.answer); if (m >= 0) di = m; else if (prev && di < L.length - 1) di++;      // repasando: al siguiente
+    else { list(); show(false); timeline(); player.pause(); finish(); return true; } }
   list(); show(advance); timeline(); return true;
 }
 function answer(fn, advance) {

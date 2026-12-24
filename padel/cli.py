@@ -27,6 +27,8 @@ def ingest(video: Path, video_id: str = typer.Option(..., "--id", help="nombre d
                   teams={"A": team_a.split(","), "B": team_b.split(",")},
                   rules=Rules(golden_point=golden_point, side_change=side_change),
                   known_result=[tuple(map(int, s.split("-"))) for s in result.split(",")] if result else None)
+    if (md / "match.json").exists() and force:       # rehacerlo no borra los nombres, el resultado ni los tiempos ya puestos
+        match = md.match.model_copy(update={"video": match.video})
     if not (md / "match.json").exists() or force:
         md.save_match(match)
     run(md, match, force=force, progress=typer.echo)

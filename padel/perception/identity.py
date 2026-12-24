@@ -140,6 +140,9 @@ def collect(md: MatchDir, points: list[dict]) -> pd.DataFrame:
                              "server": i == server, "x": float(r.cx), "y": float(r.cy), "f": f.tolist()})
         if jobs and not seen:
             raise RuntimeError("no se ha podido sacar ninguna imagen del vídeo reducido (proxy.mp4): vuelve a preparar el vídeo")
+        if seen < 0.8 * len(jobs):
+            raise RuntimeError(f"solo se han podido sacar {seen} de {len(jobs)} imágenes: el vídeo reducido (proxy.mp4) está "
+                               "cortado o dañado. Vuelve a preparar el vídeo")
         df = pd.DataFrame(rows) if rows else empty(CROP_COLS)
         shutil.rmtree(d / "thumbs", ignore_errors=True)
         tmp.replace(d / "thumbs")

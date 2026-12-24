@@ -1,6 +1,6 @@
 // Página de un partido: barra lateral, navegación entre pantallas y el sondeo del estado.
 import { html, put, icon, $, $$, poll, toast, oops, askText, typing, toggleTheme, theme, shortcuts, lasts, ApiError, ROOT, WEB } from './core.js';
-import { ctx, get, post, MID, step, named, liveStep, busy } from './ctx.js';
+import { ctx, get, post, MID, step, courtLost, named, liveStep, busy } from './ctx.js';
 import { player } from './player.js';
 import resumen from './views/resumen.js';
 import pista from './views/pista.js';
@@ -32,7 +32,7 @@ function badge(k) {
   const st = ctx.status; if (!st) return {};
   const done = { icon: 'check', label: 'hecho' }, pts = st.has.points;
   if (k === 'resumen') return Object.values(st.steps).some(s => s.state === 'error') ? { icon: 'alert', cls: 'bad', label: 'ha fallado algo' } : {};
-  if (k === 'pista') { const s = step('pista'); return !st.has.court ? (s?.msg && s.state !== 'en curso' ? { dot: 1, label: 'pendiente' } : { wait: !st.has.background }) : /^automática/.test(s?.msg || '') ? { dot: 1, label: 'por revisar' } : done; }
+  if (k === 'pista') { const s = step('pista'); return !st.has.court ? (courtLost() ? { dot: 1, label: 'pendiente' } : { wait: !st.has.background }) : /^automática/.test(s?.msg || '') ? { dot: 1, label: 'por revisar' } : done; }
   if (k === 'partido') return named() ? done : { dot: 1, label: 'pendiente' };
   if (k === 'dudosos') return !pts ? { wait: 1 } : st.doubts ? { n: st.doubts } : done;
   if (k === 'ganador') return !pts ? { wait: 1 } : st.points > st.answered ? { n: st.points - st.answered } : done;
@@ -54,7 +54,7 @@ function side() {
 
 // ── navegación ──
 async function show() {
-  if (moving) return;
+  if (moving || failed || !ctx.status) return;      // aún no se ha leído el partido, o ya no existe
   let [k, ...rest] = location.hash.slice(1).split('/'); k = OLD[k] || k; if (!VIEWS[k]) k = 'resumen';
   const arg = rest.length ? decodeURIComponent(rest.join('/')) : null, v = VIEWS[k];
   if (now === v && !arg) return;
@@ -100,10 +100,11 @@ async function tick() {
   let st;
   try { st = await get('/status'); }
   catch (e) {
-    if (e.status === 404 && !failed) { failed = true; put($('#view'), html`<div class="page"><div class="card empty">${icon('alert')}<h2>Este partido no existe</h2><p>Puede que esté en la papelera.</p><a class="btn main" href="${ROOT}/">Ver todos los partidos</a></div></div>`); }
+    if (e.status === 404 && !failed) { failed = true; player.unmount(); $$('#side nav, #ren').forEach(x => { x.hidden = true; }); put($('#view'), html`<div class="page"><div class="card empty">${icon('alert')}<h2>Este partido no existe</h2><p>Puede que esté en la papelera.</p><a class="btn main" href="${ROOT}/">Ver todos los partidos</a></div></div>`); }
     else if (first && e.status) put($('#view'), html`<div class="page"><div class="note bad">${icon('alert')}<div class="grow"><b>No se puede leer el partido</b>${e.message}</div></div></div>`);
     throw e;
   }
+  if (failed) return location.reload();          // lo han recuperado de la papelera
   const prev = ctx.status; ctx.status = st;
   // al cambiar respuestas o acabar el vídeo, los resultados pueden haberse quedado viejos
   const rk = [st.answered, st.points, st.doubts, st.steps.video.state, st.steps.video.t].join();

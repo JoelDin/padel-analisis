@@ -20,11 +20,11 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from padel import court as courtlib, library, pipeline, review
-from padel.config import WEB, MatchDir, Rules, write_atomic
+from padel.config import WEB, Match, MatchDir, Rules, write_atomic
 from padel.court import COURT_POINTS
 from padel.scoring.engine import PlayedPoint, initial, replay_played
 from padel.stats import compute, to_dict
-from padel.video import find_moved, missing, proxy_size_of, relink
+from padel.video import find_moved, missing, proxy_size_of, relink, there
 
 STATIC = Path(__file__).parent / "static"
 NO_STORE = {"Cache-Control": "no-store"}
@@ -89,7 +89,16 @@ def _write_json(path: Path, data) -> None:
 
 
 _score_lock = threading.Lock()
-_answers_lock = threading.Lock()        # leer, cambiar y guardar las respuestas, de una en una
+_answers_lock = threading.Lock()        # leer, cambiar y guardar las respuestas o los datos del partido, de una en una
+
+
+async def _change(work):
+    """Hace `work` con el cerrojo cogido y fuera del bucle: esperarlo en el bucle dejaría colgada la aplicación
+    entera (el que lo tiene necesita el bucle para acabar). Lo que se cambia se lee dentro de `work`."""
+    def locked():
+        with _answers_lock:
+            return work()
+    return await run_in_threadpool(locked)
 
 
 def _key(k: str) -> str:
@@ -223,9 +232,10 @@ def match_thumb(mid: str):
 @app.post("/m/{mid}/title")
 def set_title(mid: str, body: dict):
     md = _md(mid)
-    m = md.match
-    m.title = str(body.get("title") or "").strip()[:80] or None
-    md.save_match(m)
+    with _answers_lock:
+        m = md.match
+        m.title = str(body.get("title") or "").strip()[:80] or None
+        md.save_match(m)
     return {"title": library.title(md, m)}
 
 
@@ -234,7 +244,8 @@ def trash_match(mid: str):
     md = _md(mid)
     if pipeline._job_of(mid)[0]:
         raise HTTPException(409, "este partido se está analizando: cancélalo antes")
-    library.trash(md)
+    with _answers_lock:                 # que lo que se esté guardando no vuelva a crear la carpeta
+        library.trash(md)
     return {"ok": True}
 
 
@@ -296,7 +307,8 @@ def relocate(mid: str, body: dict | None = None):
     if pipeline._job_of(mid)[0]:
         raise HTTPException(409, "espera a que acabe el análisis")
     r = _find(md, (body or {}).get("folder"))
-    relink(md, {f["old"]: f["new"] for f in r["found"]})
+    with _answers_lock:
+        relink(md, {f["old"]: f["new"] for f in r["found"]})
     lost = [str(p) for p in missing(md.match.video)]
     return {"ok": not lost, "missing": lost}
 
@@ -322,8 +334,7 @@ async def import_match(request: Request):
         with open(tmp, "wb") as f:
             async for chunk in request.stream():
                 f.write(chunk)
-        with _answers_lock:
-            return await run_in_threadpool(share.import_, tmp)
+        return await _change(lambda: share.import_(tmp))
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -334,14 +345,14 @@ KINDS = {".mp4": "video", ".pdf": "pdf", ".txt": "txt"}
 
 def _results(md: MatchDir) -> list[dict]:
     d = pipeline.output_dir(md)
-    if not d.is_dir():
-        return []
     out = []
-    for p in sorted(d.iterdir()):
-        if p.is_file() and not p.name.startswith(".") and ".tmp" not in p.name:
-            st = p.stat()
-            out.append({"name": p.name, "kind": KINDS.get(p.suffix.lower(), "otro"), "size": st.st_size, "mtime": st.st_mtime,
-                        "url": f"/m/{quote(md.id)}/result/{quote(p.name)}"})
+    try:
+        files = [(p, p.stat()) for p in sorted(d.iterdir()) if p.is_file() and not p.name.startswith(".") and ".tmp" not in p.name]
+    except OSError:                          # aún no hay resultados, o se ha desconectado el disco
+        return []
+    for p, st in files:
+        out.append({"name": p.name, "kind": KINDS.get(p.suffix.lower(), "otro"), "size": st.st_size, "mtime": st.st_mtime,
+                    "url": f"/m/{quote(md.id)}/result/{quote(p.name)}"})
     return out
 
 
@@ -349,7 +360,7 @@ def _results(md: MatchDir) -> list[dict]:
 def results(mid: str):
     md = _md(mid)
     pr = library.progress(md)
-    return {"dir": str(pipeline.output_dir(md)), "files": _results(md), "ready": pipeline.output_video(md).exists(),
+    return {"dir": str(pipeline.output_dir(md)), "files": _results(md), "ready": there(pipeline.output_video(md)),
             "missing_winners": pr["points"] - pr["answered"], "stale": pipeline.output_stale(md)}
 
 
@@ -469,25 +480,25 @@ def _follow_start(m, before: float | None) -> None:
 
 @app.put("/m/{mid}/match")
 async def put_match(mid: str, request: Request):
-    md = _md(mid)
-    m = md.match
-    body = await request.json()
+    md, body = _md(mid), await request.json()
     teams = library.clean_teams(body["teams"])
-    ren = library.rename_players(md, m.teams, teams)
-    names = {n for t in teams.values() for n in t}
-    keep = lambda rows: [{t: ren.get(n, n) for t, n in d.items() if ren.get(n, n) in names} for d in rows]
-    began = m.set_times[0][0] if m.set_times else None
-    m.teams = teams
-    m.rules = Rules(**{**m.rules.model_dump(), **body["rules"]})
-    m.known_result = [tuple(s) for s in body["known_result"]] if body.get("known_result") else None
-    m.first_server_team = body.get("first_server_team") or None
-    m.drive_by_set = keep(body.get("drive_by_set", m.drive_by_set))
-    m.drive = m.drive_by_set[0] if m.drive_by_set else {}
-    m.first_servers_by_set = keep(body.get("first_servers_by_set", m.first_servers_by_set))
-    m.set_times = _set_times(body.get("set_times", m.set_times))
-    _follow_start(m, began)
-    md.save_match(m)
-    return json.loads((md / "match.json").read_text())
+
+    def work():
+        m = md.match
+        ren, names = library.renames(m.teams, teams), {n for t in teams.values() for n in t}
+        keep = lambda rows: [{t: ren.get(n, n) for t, n in d.items() if ren.get(n, n) in names} for d in rows]
+        drive = keep(body.get("drive_by_set", m.drive_by_set))
+        new = Match.model_validate({                    # todo comprobado antes de tocar ningún fichero
+            **m.model_dump(), "teams": teams, "rules": {**m.rules.model_dump(), **body["rules"]},
+            "known_result": body.get("known_result") or None, "first_server_team": body.get("first_server_team") or None,
+            "drive_by_set": drive, "drive": drive[0] if drive else {},
+            "first_servers_by_set": keep(body.get("first_servers_by_set", m.first_servers_by_set)),
+            "set_times": _set_times(body.get("set_times", m.set_times))})
+        _follow_start(new, m.set_times[0][0] if m.set_times else None)
+        library.rename_players(md, m.teams, teams)
+        md.save_match(new)
+        return json.loads((md / "match.json").read_text())
+    return await _change(work)
 
 
 @app.get("/m/{mid}/timeline")
@@ -503,21 +514,23 @@ def timeline(mid: str):
 @app.put("/m/{mid}/set_time")
 async def put_set_time(mid: str, request: Request):
     """{"set": 1.., "edge": "start"|"end", "t": segundos | null} desde el reproductor del partido."""
-    md = _md(mid)
-    m = md.match
-    b = await request.json()
+    md, b = _md(mid), await request.json()
     i, k = int(b["set"]) - 1, 0 if b["edge"] == "start" else 1
     if not 0 <= i < 5:
         raise ValueError("ese set no existe")
-    began = m.set_times[0][0] if m.set_times else None
-    times = [list(x) for x in m.set_times] + [[None, None] for _ in range(max(0, i + 1 - len(m.set_times)))]
-    times[i][k] = b["t"]
-    while times and times[-1] == [None, None]:
-        times.pop()
-    m.set_times = _set_times(times)
-    _follow_start(m, began)
-    md.save_match(m)
-    return {"set_times": m.set_times}
+
+    def work():
+        m = md.match
+        began = m.set_times[0][0] if m.set_times else None
+        times = [list(x) for x in m.set_times] + [[None, None] for _ in range(max(0, i + 1 - len(m.set_times)))]
+        times[i][k] = b["t"]
+        while times and times[-1] == [None, None]:
+            times.pop()
+        m.set_times = _set_times(times)
+        _follow_start(m, began)
+        md.save_match(m)
+        return {"set_times": m.set_times}
+    return await _change(work)
 
 
 @app.get("/m/{mid}/doubts")
@@ -528,15 +541,14 @@ def get_doubts(mid: str):
 @app.post("/m/{mid}/review/add")
 async def add_point(mid: str, request: Request):
     """Aquí empieza un punto: parte el punto detectado que lo contiene o añade uno que no se detectó."""
-    t = round(float((await request.json())["t"]), 2)
-    return {"key": review.start_here(_md(mid), t)}
+    md, t = _md(mid), round(float((await request.json())["t"]), 2)
+    return {"key": await _change(lambda: review.start_here(md, t))}
 
 
 @app.put("/m/{mid}/review/{key}")
 async def put_review(mid: str, key: str, request: Request):
-    md, ans = _md(mid), await request.json()
-    with _answers_lock:
-        review.put(md, _key(key), ans)
+    md, k, ans = _md(mid), _key(key), await request.json()
+    await _change(lambda: review.put(md, k, ans))
     return {"ok": True}
 
 
@@ -575,8 +587,8 @@ async def put_identity(mid: str, request: Request):
         if not ana or not ana["sets"]:
             raise HTTPException(409, "aún no hay fotos de los jugadores")
         identity.save_names(md, ana, chosen)
-        return get_identity(mid)
-    return await run_in_threadpool(work)
+    await _change(work)
+    return await run_in_threadpool(get_identity, mid)
 
 
 @app.get("/m/{mid}/identity/thumb/{i}")
@@ -592,9 +604,8 @@ async def put_winner(mid: str, key: str, request: Request):
     """{"winner": "A"|"B", "by": nombre, "end_type": ..., "end": s} (se mezcla con lo que ya hubiera) o null."""
     from padel.scoring import auto
 
-    md, body = _md(mid), await request.json()
-    with _answers_lock:
-        auto.put(md, _key(key), body)
+    md, k, body = _md(mid), _key(key), await request.json()
+    await _change(lambda: auto.put(md, k, body))
     return {"ok": True}
 
 
@@ -602,7 +613,7 @@ async def put_winner(mid: str, key: str, request: Request):
 def video(mid: str):
     p = _md(mid) / "proxy.mp4"
     if not p.exists():
-        raise HTTPException(404, "falta la copia ligera del vídeo: se crea en el paso «Preparar vídeo»")
+        raise HTTPException(404, "falta la copia ligera del vídeo: se crea en el paso «Preparar el vídeo»")
     return FileResponse(p, media_type="video/mp4")
 
 
@@ -629,8 +640,8 @@ async def put_labels(mid: str, request: Request):
     md = _md(mid)
     data = await request.json()
     data["rallies"].sort(key=lambda r: r["start"])
-    _write_json(md / "labels.json", data)
-    return score(mid)
+    await _change(lambda: _write_json(md / "labels.json", data))
+    return await run_in_threadpool(score, mid)
 
 
 @app.get("/m/{mid}/score")

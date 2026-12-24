@@ -12,6 +12,7 @@ import json
 import re
 import shutil
 import zipfile
+import zlib
 from pathlib import Path
 
 import pandas as pd
@@ -23,10 +24,15 @@ FORMAT = 1
 # lo único que se acepta al importar: nada de rutas raras ni ficheros que no toquen
 FILES = ["match.json", "meta.json", "points.json", "review.json", "winners.json", "labels.json", "court.json",
          "background.jpg", "audio_hits.parquet", "players.parquet", "players_crops.json", "winner_feats.parquet",
-         "identity/crops.parquet", "identity/names.json", "videos.ffconcat"]
+         "identity/crops.parquet", "identity/names.json", "videos.ffconcat", "base.json"]
+BASE = "base.json"      # cómo estaba el partido cuando se trajo de otro sitio
 THUMB = re.compile(r"identity/thumbs/\d{1,6}\.jpg")
 MAX_DATA = 400e6
 LIGHT = "ligero.mp4"
+
+
+def _concat(names: list[str]) -> str:
+    return "ffconcat version 1.0\n" + "".join("file '" + n.replace("'", "'\\''") + "'\n" for n in names)
 
 
 def _portable(md: MatchDir) -> dict[str, str]:
@@ -35,7 +41,7 @@ def _portable(md: MatchDir) -> dict[str, str]:
     names = [Path(p).name for p in parts(m.video)] if not is_concat(m.video) or Path(m.video).exists() else []
     out = {}
     if is_concat(m.video):
-        out["videos.ffconcat"] = "ffconcat version 1.0\n" + "".join("file '" + n.replace("'", "'\\''") + "'\n" for n in names)
+        out["videos.ffconcat"] = _concat(names)
         m.video = "videos.ffconcat"
     else:
         m.video = names[0]
@@ -102,7 +108,7 @@ def _open(src) -> tuple[zipfile.ZipFile, dict, zipfile.ZipFile | None]:
         info = json.loads(z.read("partido.json"))
         if info.get("app") != "padel-recortes":
             raise bad
-    except (zipfile.BadZipFile, KeyError, json.JSONDecodeError, UnicodeDecodeError):
+    except (zipfile.BadZipFile, zlib.error, KeyError, AttributeError, ValueError, RuntimeError, EOFError):
         raise bad
     if info.get("format", 0) > FORMAT:
         raise ValueError("ese partido se exportó con una versión más nueva de la aplicación: actualízala")
@@ -111,12 +117,35 @@ def _open(src) -> tuple[zipfile.ZipFile, dict, zipfile.ZipFile | None]:
     return z, info, outer
 
 
+def _docs(z: zipfile.ZipFile) -> dict:
+    """Los .json de dentro, todos leídos y comprobados antes de escribir nada."""
+    bad = ValueError("ese fichero está dañado: vuelve a exportar el partido")
+    out = {f: {} for f in ("meta.json", "winners.json", "review.json", "labels.json", "identity/names.json", BASE)}
+    try:
+        out |= {f: json.loads(z.read(f)) for f in z.namelist() if f in FILES and f.endswith(".json")}
+        if z.testzip():
+            raise bad
+    except (zipfile.BadZipFile, zlib.error, ValueError, RuntimeError, EOFError):
+        raise bad
+    num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)
+    if "match.json" not in out or any(not isinstance(out[f], dict) for f in out if f != "players_crops.json"):
+        raise bad
+    for f in ("winners.json", "review.json"):
+        if not all(re.fullmatch(r"\+?\d+(\.\d+)?", k) and isinstance(v, dict) for k, v in out[f].items()):
+            raise ValueError("las respuestas de ese fichero están dañadas")
+    L = out["labels.json"].get("rallies", [])
+    if not isinstance(L, list) or not all(isinstance(r, dict) and num(r.get("start")) and num(r.get("end")) for r in L) \
+            or not all(isinstance(v, dict) for v in out["identity/names.json"].values()):
+        raise bad
+    return out
+
+
 def _same(md: MatchDir, m: Match, meta: dict) -> bool:
     """¿Es el mismo partido? Los mismos vídeos (por nombre) y la misma duración."""
-    here = json.loads((md / "meta.json").read_text()) if (md / "meta.json").exists() else {}
     try:
+        here = json.loads((md / "meta.json").read_text()) if (md / "meta.json").exists() else {}
         names = {p.name for p in parts(md.match.video)}
-    except OSError:
+    except (OSError, ValueError):             # un partido de aquí con los datos rotos no impide traer los demás
         return False
     want = {p["file"] for p in meta.get("parts", [])} or {Path(m.video).name}
     return names == want and abs(here.get("duration", 0) - meta.get("duration", 0)) < 1
@@ -128,18 +157,13 @@ def import_(src) -> dict:
     from padel import library
 
     z, info, outer = _open(src)
-    names = set(z.namelist())
-    m = Match.model_validate_json(z.read("match.json"))
-    meta = json.loads(z.read("meta.json")) if "meta.json" in names else {}
-    js = lambda f: json.loads(z.read(f)) if f in names else {}
-    for f in ("winners.json", "review.json"):
-        if not isinstance(js(f), dict) or not all(re.fullmatch(r"\+?\d+(\.\d+)?", k) and isinstance(v, dict) for k, v in js(f).items()):
-            raise ValueError("las respuestas de ese fichero están dañadas")
-    m.teams = {t: [str(n) for n in v] for t, v in m.teams.items()}
-    old = next((md for md in MatchDir.all() if _same(md, m, meta)), None) if meta else None
+    names, docs = set(z.namelist()), _docs(z)
+    m, meta = Match.model_validate(docs["match.json"]), docs["meta.json"]
+    here = sorted(MatchDir.all(), key=lambda md: md.id != info.get("id"))       # si hay varios del mismo vídeo, el que se exportó
+    old = next((md for md in here if _same(md, m, meta)), None) if meta else None
     if old:
         library.backup()
-        return {"id": old.id, "merged": True, "answers": _merge(old, m, js)}
+        return {"id": old.id, "merged": True, "answers": _merge(old, m, docs)}
     mid = re.sub(r"[^\w-]", "_", str(info.get("id") or "partido"))[:80].strip("_") or "partido"
     base, n = mid, 2
     while (DATA_DIR / mid).exists():
@@ -153,46 +177,118 @@ def import_(src) -> dict:
             if f in FILES or THUMB.fullmatch(f):
                 (tmp / f).parent.mkdir(parents=True, exist_ok=True)
                 (tmp / f).write_bytes(z.read(f))
-        m.title = m.title or info.get("title")
+        m.title = m.title or str(info.get("title") or "")[:80] or None
         if is_concat(m.video):
+            if (tmp / "videos.ffconcat").exists():      # solo los nombres: nunca una ruta de fuera
+                write_atomic(tmp / "videos.ffconcat", _concat([p.name for p in parts(tmp / "videos.ffconcat")]))
             m.video = str(md / "videos.ffconcat")
         else:
-            m.video = Path(m.video).name            # nunca una ruta de fuera
+            m.video = Path(m.video).name
         write_atomic(tmp / "match.json", m.model_dump_json(indent=2))
+        if meta:
+            _save_base(tmp, m, docs)
         if outer and "video.mp4" in outer.namelist():
             with outer.open("video.mp4") as a, open(tmp / "proxy.mp4", "wb") as b:
                 shutil.copyfileobj(a, b, 1 << 20)
         tmp.rename(md.root)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    return {"id": mid, "merged": False, "answers": sum(1 for r in js("winners.json").values() if r.get("winner"))}
+    return {"id": mid, "merged": False, "answers": sum(1 for r in docs["winners.json"].values() if r.get("winner"))}
 
 
-def _merge(md: MatchDir, m: Match, js) -> int:
-    """Las respuestas de fuera sobre las de aquí. Lo que solo estaba aquí se conserva. Devuelve cuántas cambian."""
+# ── juntar lo de fuera con lo de aquí ───────────────────────────────
+def _save_base(d: Path, m: Match, docs: dict) -> None:
+    """Lo que se ha traído, tal cual: al devolver el partido va con él y así se sabe qué se ha cambiado aquí."""
+    keep = {f: docs[f] for f in ("winners.json", "review.json", "labels.json", "identity/names.json")}
+    write_atomic(d / BASE, json.dumps({**keep, "match.json": m.model_dump(mode="json", exclude={"video"})}, ensure_ascii=False))
+
+
+def _rename(d: dict, ren: dict[str, str]) -> dict:
+    """Las respuestas con los nombres cambiados."""
+    fix = lambda r: {k: ren.get(v, v) if k in ("by", "server") and isinstance(v, str) else v for k, v in r.items()}
+    return {k: fix(v) for k, v in d.items()}
+
+
+def _rename_looks(d: dict, ren: dict[str, str]) -> dict:
+    """identity/names.json ({pareja: {nombre: colores}}) con los nombres cambiados."""
+    return {t: {ren.get(n, n): v for n, v in x.items()} for t, x in d.items()}
+
+
+def _join(mine: dict, theirs: dict, base: dict) -> dict:
+    """Lo de fuera sobre lo de aquí, menos lo que fuera no se ha tocado desde que se exportó: ahí manda lo de aquí,
+    que puede ser más nuevo. Lo que solo está aquí se conserva."""
+    return {**mine, **{k: v for k, v in theirs.items() if k not in mine or k not in base or base[k] != v}}
+
+
+def _join_labels(mine: list[dict], theirs: list[dict], base: list[dict]) -> list[dict]:
+    """Lo mismo con los puntos etiquetados a mano, que además se pueden mover o borrar y no se pueden repetir."""
+    M, T, B = ({f"{r['start']:.2f}": r for r in x} for x in (mine, theirs, base))
+    out = {k: r for k, r in M.items() if k in T or B.get(k) != r}
+    for k, r in T.items():
+        if k in M:
+            if k in B and B[k] != r:
+                out[k] = r
+        elif B.get(k) != r and not any(min(r["end"], x["end"]) - max(r["start"], x["start"]) > 0.5 for x in out.values()):
+            out[k] = r
+    return sorted(out.values(), key=lambda r: r["start"])
+
+
+def _base(docs: dict) -> tuple[dict, Match]:
+    """Cómo estaba el partido cuando salió de aquí. Si no se sabe, vacío: lo que fuera sigue sin rellenar no cuenta."""
+    b = docs[BASE]
+    try:
+        was = Match.model_validate({**b.get("match.json", {}), "video": ""})
+        rows = b.get("labels.json", {}).get("rallies", [])
+        if all(isinstance(v, dict) for f in ("winners.json", "review.json", "identity/names.json") for v in b.get(f, {}).values()) \
+                and all(isinstance(r["start"], (int, float)) for r in rows):
+            return b, was
+    except (ValueError, TypeError, AttributeError, KeyError):
+        pass
+    return {}, Match(video="")
+
+
+def _merge(md: MatchDir, m: Match, docs: dict) -> int:
+    """Junta lo de fuera con lo de aquí sin deshacer lo que aquí se haya cambiado mientras tanto. Devuelve cuántas
+    respuestas cambian."""
     from padel import library
 
-    here = md.match
-    library.rename_players(md, here.teams, m.teams)
+    here, (base, was) = md.match, _base(docs)
+    dump = lambda x: x.model_dump(mode="json", exclude={"video", "title", "teams"})
+    mine, theirs, before = dump(here), dump(m), dump(was)
+    new = {f: theirs[f] if theirs[f] != before[f] else mine[f] for f in mine}
+    ok = set(m.teams) == {"A", "B"} and all(len(v) == 2 and all(v) for v in m.teams.values())
+    teams = m.teams if ok and m.teams != was.teams else here.teams
+    read = lambda f: json.loads((md / f).read_text()) if (md / f).exists() else {}
+    for f in ("review.json", "winners.json", "identity/names.json", "labels.json"):
+        read(f)                               # si algo de aquí está dañado, que se sepa antes de tocar nada
+    ren, ren0 = library.renames(m.teams, teams), library.renames(was.teams, teams)      # los nombres de fuera, como quedan
+    ren_all = {**library.rename_players(md, here.teams, teams), **ren}
+    for f in ("drive_by_set", "first_servers_by_set"):
+        new[f] = [{t: ren_all.get(n, n) for t, n in d.items()} for d in new[f]]
+    new["drive"] = {t: ren_all.get(n, n) for t, n in new["drive"].items()}
     changed = 0
-    for f in ("review.json", "winners.json"):
-        mine = json.loads((md / f).read_text()) if (md / f).exists() else {}
-        theirs = js(f)
-        changed += sum(1 for k, v in theirs.items() if mine.get(k) != v)
-        if theirs:
-            write_atomic(md / f, json.dumps({**mine, **theirs}, indent=1, ensure_ascii=False))
-    names = js("identity/names.json")
-    if names:
-        (md / "identity").mkdir(exist_ok=True)
-        write_atomic(md / "identity" / "names.json", json.dumps(names))
-    m.video, m.title = here.video, here.title or m.title
-    md.save_match(m)
+    for f, named in (("review.json", _rename), ("winners.json", _rename), ("identity/names.json", _rename_looks)):
+        old = read(f)
+        out = _join(old, named(docs[f], ren), named(base.get(f, {}), ren0))
+        if out != old:
+            (md / f).parent.mkdir(exist_ok=True)
+            write_atomic(md / f, json.dumps(out, indent=1, ensure_ascii=False))
+            changed += sum(1 for k, v in out.items() if old.get(k) != v) if named is _rename else 0
+    if "rallies" in docs["labels.json"]:
+        old = read("labels.json")
+        rows = lambda d, r: list(_rename(dict(enumerate(d.get("rallies", []))), r).values())
+        out = _join_labels(old.get("rallies", []), rows(docs["labels.json"], ren), rows(base.get("labels.json", {}), ren0))
+        if out != old.get("rallies", []):
+            write_atomic(md / "labels.json", json.dumps({**old, "rallies": out}, indent=1, ensure_ascii=False))
+    title = m.title if base and m.title and m.title != was.title else here.title or m.title
+    md.save_match(Match.model_validate({**new, "teams": teams, "video": here.video, "title": title}))
+    _save_base(md.root, m, docs)
     return changed
 
 
 def make_light(md: MatchDir, log) -> str:
     """Copia muy ligera del vídeo (640 px, unos 200 MB por hora) para llevársela a la web o al móvil."""
-    from padel.ingest import _ffmpeg, has_nvenc
+    from padel.ingest import _check_whole, _ffmpeg, has_nvenc
     from padel.video import input_args
 
     meta = json.loads((md / "meta.json").read_text())
@@ -206,6 +302,7 @@ def make_light(md: MatchDir, log) -> str:
     try:
         _ffmpeg(["-hwaccel", "cuda" if has_nvenc() else "auto", *src, *audio, "-vf", "scale=640:-2,fps=25", *enc, "-pix_fmt", "yuv420p", "-g", "50",
                  "-c:a", "aac", "-b:a", "40k", "-ac", "1", "-movflags", "+faststart", str(tmp)], meta["duration"], log)
+        _check_whole(tmp, meta["duration"], str(md / "proxy.mp4") if local else md.match.video)
         tmp.replace(md / LIGHT)
     finally:
         tmp.unlink(missing_ok=True)

@@ -48,6 +48,18 @@ def _ffmpeg(args: list[str], duration: float, progress=None) -> None:
             raise RuntimeError("ffmpeg ha fallado: " + (msg[-1] if msg else f"código {proc.returncode}"))
 
 
+def _check_whole(path: Path, duration: float, video: str) -> None:
+    """Si el disco se desconecta a mitad, ffmpeg cree que el vídeo se acaba ahí y termina sin error: que no se dé por
+    bueno un partido cortado."""
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+                         capture_output=True, text=True).stdout.strip()
+    got = float(out) if out.replace(".", "", 1).isdigit() else 0.0
+    short = duration - got
+    if short > max(3.0, duration * 0.01) or (short > 3.0 and missing(video)):
+        raise RuntimeError(f"solo se ha podido leer hasta el minuto {got / 60:.0f} de {duration / 60:.0f}: ¿se ha desconectado "
+                           "el disco? Vuelve a conectarlo y reinténtalo")
+
+
 def ingest(md: MatchDir, match: Match, force: bool = False, progress=None) -> None:
     """Audio y vídeo reducido en una sola lectura del original (en un disco externo, leerlo es lo que más tarda).
     Se escriben aparte y se renombran al acabar: si se corta, no queda nada a medias."""
@@ -79,6 +91,9 @@ def ingest(md: MatchDir, match: Match, force: bool = False, progress=None) -> No
                 "-pix_fmt", "yuv420p", "-g", "30", "-movflags", "+faststart", str(tmp_proxy)]
     try:
         _ffmpeg(["-hwaccel", "cuda" if has_nvenc() else "auto", *input_args(match.video), *out], meta["duration"], progress)
+        for done, f in ((do_wav, tmp_wav), (do_proxy, tmp_proxy)):
+            if done:
+                _check_whole(f, meta["duration"], match.video)
         if do_wav:
             tmp_wav.replace(wav)
         if do_proxy:

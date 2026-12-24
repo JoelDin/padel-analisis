@@ -19,7 +19,7 @@ from pathlib import Path
 
 from padel import pipeline, review
 from padel.config import DATA_DIR, WEB, Match, MatchDir, write_atomic
-from padel.video import VIDEO_EXT, _probe_one, missing, mounts, parts
+from padel.video import VIDEO_EXT, _probe_one, missing, mounts, parts, there
 
 DEFAULT_NAMES = {"A1", "A2", "B1", "B2"}
 TRASH = DATA_DIR / ".papelera"
@@ -90,12 +90,12 @@ def next_step(md: MatchDir, m: Match, st: dict, pr: dict, lost: list) -> dict:
     if st["queued"]:
         return go("analisis", "Esperando su turno")
     todo = [k for k in pipeline.AUTO if S[k]["state"] != "hecho"]
-    if lost and (todo or not output_ready(md)):
+    if lost and todo:
         return go("analisis", "Buscar los vídeos")
     bad = next((k for k in S if S[k]["state"] == "error"), None)
     if bad:
         return go("analisis", "Ver qué ha fallado")
-    if S["ingest"]["state"] == "hecho" and S["pista"]["state"] != "hecho" and S["pista"]["msg"]:
+    if S["ingest"]["state"] == "hecho" and S["pista"]["state"] == "pendiente" and S["pista"]["msg"]:
         return go("pista", "Marcar la pista")
     if todo == ["ingest"]:                 # todo analizado, pero falta la copia ligera para verlo
         return go("analisis", "Preparar el vídeo")
@@ -109,13 +109,13 @@ def next_step(md: MatchDir, m: Match, st: dict, pr: dict, lost: list) -> dict:
         return go("dudosos", "Revisar los puntos dudosos")
     if pr["answered"] < pr["points"]:
         return go("ganador", "Decir quién ganó" if not pr["answered"] else "Seguir diciendo quién ganó")
-    if not pipeline.output_video(md).exists():
-        return go("resultados", "Montar el vídeo")
+    if not output_ready(md):               # responder se puede sin los originales; montar el vídeo, no
+        return go("analisis", "Buscar los vídeos") if lost else go("resultados", "Montar el vídeo")
     return go("resultados", "Rehacer el vídeo" if pipeline.output_stale(md) else "Ver los resultados")
 
 
 def output_ready(md: MatchDir) -> bool:
-    return pipeline.output_video(md).exists()
+    return there(pipeline.output_video(md))
 
 
 def card(md: MatchDir) -> dict:
@@ -328,12 +328,17 @@ def remember_folder(d: Path) -> None:
 
 
 # ── cambiar nombres sin perder las respuestas ───────────────────────
-def rename_players(md: MatchDir, old: dict, new: dict) -> dict[str, str]:
-    """Las respuestas guardan los nombres: si se corrige uno, se cambia también ahí. Reordenar a los dos de una
-    pareja (o cambiar un nombre por otro que ya jugaba) no es renombrar. Devuelve {viejo: nuevo}."""
+def renames(old: dict, new: dict) -> dict[str, str]:
+    """{viejo: nuevo} de los nombres corregidos. Reordenar a los dos de una pareja (o cambiar un nombre por otro que
+    ya jugaba) no es renombrar."""
     before, after = {n for t in old.values() for n in t}, {n for t in new.values() for n in t}
-    ren = {a: b for t in ("A", "B") for a, b in zip(old.get(t, []), new.get(t, []))
-           if a != b and b not in before and a not in after}
+    return {a: b for t in ("A", "B") for a, b in zip(old.get(t, []), new.get(t, []))
+            if a != b and b not in before and a not in after}
+
+
+def rename_players(md: MatchDir, old: dict, new: dict) -> dict[str, str]:
+    """Las respuestas guardan los nombres: si se corrige uno, se cambia también ahí. Devuelve {viejo: nuevo}."""
+    ren = renames(old, new)
     if not ren:
         return {}
     p = md / "winners.json"
