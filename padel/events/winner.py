@@ -45,15 +45,24 @@ def _covers(c, p: dict) -> bool:
     return c is not None and len(c[0]) > 0 and c[0][-1] >= p["end"] + 0.3 and c[0][0] <= p["start"] + 0.5
 
 
+def _tag(f: Path) -> str:
+    """Con qué detector se siguió la bola en ese punto ("" si es de antes de apuntarlo)."""
+    with np.load(f) as z:
+        return str(z["tag"]) if "tag" in z.files else ""
+
+
 def track_points(md: MatchDir, points: list[dict], log=print) -> int:
-    """Candidatas de bola de cada punto (lo ya hecho no se repite, salvo que el punto dure ahora más de lo que
-    se miró). `points`: [{key, start, end}]."""
-    from padel.perception.ball import load_model
+    """Candidatas de bola de cada punto. Lo ya hecho no se repite, salvo que el punto dure ahora más de lo que se
+    miró o que el detector haya cambiado (si el vídeo está a mano). `points`: [{key, start, end}]."""
+    from padel.perception.ball import load_model, model_tag
     from padel.perception.ball_track import detect_window
 
     d = _points_dir(md)
     last = json.loads((md / "meta.json").read_text())["duration"] - 0.5
-    todo = [p for p in points if not _covers(load_cands(md, p["key"]), {**p, "end": min(p["end"], last - 0.3)})]
+    tag = model_tag()
+    renew = bool(tag) and not missing(md.match.video)
+    todo = [p for p in points if not _covers(load_cands(md, p["key"]), {**p, "end": min(p["end"], last - 0.3)})
+            or renew and _tag(d / f"{p['key']}.npz") != tag]
     log(f"bola: 0/{len(todo)} puntos")
     model = load_model() if todo else None
     for n, p in enumerate(todo):
@@ -62,8 +71,11 @@ def track_points(md: MatchDir, points: list[dict], log=print) -> int:
             raise RuntimeError("no se ha podido leer el vídeo: ¿se ha desconectado el disco? Vuelve a conectarlo y reinténtalo")
         rows = [(i, x, y, s) for i, c in enumerate(cands) for x, y, s in c]
         tmp = d / f".{p['key']}.{os.getpid()}.tmp.npz"
-        np.savez_compressed(tmp, t=t, c=np.array(rows, np.float32).reshape(-1, 4))
+        np.savez_compressed(tmp, t=t, c=np.array(rows, np.float32).reshape(-1, 4), tag=tag)
         tmp.replace(d / f"{p['key']}.npz")
+        feats = _read(md / "winner_feats.parquet")           # sus pistas eran de lo que se vio antes
+        if p["key"] in feats.index:
+            write_parquet(feats.drop(index=p["key"]), md / "winner_feats.parquet")
         log(f"bola: {n + 1}/{len(todo)} puntos")
     return len(todo)
 

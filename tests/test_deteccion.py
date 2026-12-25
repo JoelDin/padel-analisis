@@ -550,6 +550,58 @@ def test_bola_sin_modelo_o_sin_video(md, tmp_path):
         ball_track.detect_window(md, -1.0, 2.0, Net(1, 1))
 
 
+def test_bola_con_mas_resolucion(md, tmp_path, monkeypatch):
+    """El archivo del modelo dice a qué ancho mira, y las posiciones salen siempre en píxeles del proxy."""
+    import torch
+    net = ball.BallNet(4)
+    ball.save_model(net.state_dict(), tmp_path / "hd.pt", 1920, 4)
+    assert ball.load_model(tmp_path / "hd.pt", torch.device("cpu")).width == 1920
+    torch.save(ball.BallNet().state_dict(), tmp_path / "viejo.pt")
+    assert ball.load_model(tmp_path / "viejo.pt", torch.device("cpu")).width == 1280
+
+    class Spot(torch.nn.Module):             # «ve» la bola donde el fotograma es blanco
+        width = 1920
+
+        def __init__(self):
+            super().__init__()
+            self.p = torch.nn.Parameter(torch.zeros(1))
+
+        def forward(self, x):
+            assert x.shape[-2:] == (1088, 1920)
+            return x[:, 3] * 20 - 10
+    seen = []
+
+    def frames(video, t0, dur, size):
+        seen.append(size)
+        for _ in range(3):
+            f = np.zeros((size[1], size[0], 3), np.uint8)
+            f[600, 900] = 255
+            yield f
+    monkeypatch.setattr(ball_track, "_frames", frames)
+    monkeypatch.setattr(ball_track, "proxy_size_of", lambda m: (1280, 720))
+    monkeypatch.setattr(torch, "autocast", lambda *a, **k: __import__("contextlib").nullcontext())
+    t, c = ball_track.detect_window(md, 5.0, 6.0, Spot())
+    assert seen == [(1920, 1080)] and len(t) == 1 and c[0][0][:2] == (600.0, 400.0)
+
+
+def test_bola_se_repite_si_cambia_el_detector(md, monkeypatch):
+    from padel.events import winner
+    p, calls, tag = {"key": "10.00", "start": 10.0, "end": 12.0}, [], ["a"]
+    monkeypatch.setattr(ball, "load_model", lambda: None)
+    monkeypatch.setattr(ball, "model_tag", lambda: tag[0])
+    monkeypatch.setattr(ball_track, "detect_window",
+                        lambda m, a, b, model: (calls.append(a), (np.arange(a, b, 0.04), [[] for _ in np.arange(a, b, 0.04)]))[1])
+    monkeypatch.setattr(winner, "missing", lambda v: gone[0])
+    gone, run = [False], lambda: winner.track_points(md, [p], log=lambda _: None)
+    assert run() == 1 and run() == 0
+    pd.DataFrame({"dur": [2.0]}, index=["10.00"]).to_parquet(md / "winner_feats.parquet")
+    tag[0], gone[0] = "b", True
+    assert run() == 0                        # sin el vídeo se queda lo que había
+    gone[0] = False
+    assert run() == 1 and run() == 0 and len(calls) == 2
+    assert not len(pd.read_parquet(md / "winner_feats.parquet"))     # las pistas viejas no se mezclan
+
+
 # ── identidad ───────────────────────────────────────────────────────
 def test_identidad(md, monkeypatch):
     fake_match(md, 3)

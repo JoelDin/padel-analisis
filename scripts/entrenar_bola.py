@@ -2,8 +2,10 @@
 
     python scripts/entrenar_bola.py CARPETA [--hasta 2026-01-31T09:30] [--videos CARPETA_VIDEOS] [--prueba]
 
+Al acabar, `--instalar` pone el candidato en el programa (y guarda el anterior en models/ball_anterior.pt).
+
 Se puede cortar en cualquier momento: guarda cada época y al volver a lanzarlo sigue por donde iba. No escribe en
-data/ ni toca models/ball.pt: deja en CARPETA los modelos, `informe.md` y el candidato (`candidato.pt`).
+data/ ni toca models/ball.pt (salvo con --instalar): deja en CARPETA los modelos, `informe.md` y el candidato (`candidato.pt`).
 
 - Los clips etiquetados a mano se reparten en 3 grupos; cada modelo se examina solo con el grupo que no ha visto.
 - Etiquetas automáticas: el modelo de cada grupo busca la bola en partidos sin etiquetar, y solo se aceptan las
@@ -25,7 +27,7 @@ import numpy as np
 import torch
 
 from padel.config import MatchDir
-from padel.perception.ball import MODEL_PATH, BallNet, heatmap, labeled_samples, load_model, wbce
+from padel.perception.ball import MODEL_PATH, BallNet, heatmap, labeled_samples, load_model, save_model, wbce
 from padel.perception.ball_track import candidates
 from padel.video import parts, probe
 
@@ -285,12 +287,12 @@ def compare(A: list[dict], B: list[dict], n: int = 1000) -> tuple[float, float, 
 
 
 # ── partidos sin etiquetar ──────────────────────────────────────────
-def extract(out: Path, videos: Path, per_folder: int, seed: int) -> None:
+def extract(out: Path, videos: Path, per_folder: int, seed: int, skip: tuple[str, ...] = ()) -> None:
     """Clips a 1920 de ancho en momentos al azar de los partidos de `videos` (una carpeta por partido). Solo lee."""
     idx = out / "clips.json"
     have = json.loads(idx.read_text()) if idx.exists() else {}
     used = {Path(p).name for md in MatchDir.all() if (md / "ball/labels.json").exists() for p in parts(md.match.video)}
-    for folder in sorted(p for p in videos.iterdir() if p.is_dir()):
+    for folder in sorted(p for p in videos.iterdir() if p.is_dir() and not p.name.startswith(skip)):
         files = [f for f in sorted(folder.iterdir()) if f.suffix.lower() in (".mp4", ".mov") and f.name not in used]
         infos = [(f, probe(f)) for f in files]                          # los del partido etiquetado no: con él se examina
         rnd = random.Random(f"{folder.name}{seed}")
@@ -359,8 +361,9 @@ def auto_labels(model, width: int, root: Path, rounds: int) -> list[Sample]:
 
 # ── la noche ────────────────────────────────────────────────────────
 class Night:
-    def __init__(self, root: Path, videos: Path | None, until: dt.datetime, quick: bool):
-        self.root, self.videos, self.until, self.quick = root, videos, until, quick
+    def __init__(self, root: Path, videos: Path | None, until: dt.datetime, quick: bool, per: int = 100,
+                 skip: tuple[str, ...] = ()):
+        self.root, self.videos, self.until, self.quick, self.per, self.skip = root, videos, until, quick, per, skip
         self.S = labelled()
         if quick:
             keep = sorted({s.clip for s in self.S})[:6]
@@ -371,6 +374,11 @@ class Night:
 
     def time_left(self) -> bool:
         return dt.datetime.now() < self.until and not (self.root / "PARAR").exists()
+
+    def half_done(self, n: int) -> bool:
+        """¿Se cortó a medias la receta automática n? Se acaba aunque ya haya pasado la hora."""
+        return any((self.root / "modelos").glob(f"auto{n}_*")) and not any((self.root / "examenes").glob(f"auto{n}*.json")) \
+            and not (self.root / "PARAR").exists()
 
     def pseudo(self, cfg: Cfg, fold: int | str) -> list[Sample]:
         if not cfg.pseudo:
@@ -411,7 +419,8 @@ class Night:
         f = self.root / "examenes" / "_en_uso.json"
         f.parent.mkdir(exist_ok=True)
         if MODEL_PATH.exists() and not f.exists():
-            save_json(f, grade(self.S, search(load_model(), self.S, 1280)))
+            m = load_model()
+            save_json(f, grade(self.S, search(m, self.S, m.width)))
             torch.cuda.empty_cache()
 
     def best(self) -> str:
@@ -462,22 +471,22 @@ class Night:
         e = 1 if self.quick else 20
         un = self.root / "sin_etiquetar"
         un.mkdir(parents=True, exist_ok=True)
-        per = 2 if self.quick else 100
+        per = 2 if self.quick else self.per
         self.in_use()
         self.run(Cfg("actual", width=1280, old=True, epochs=e))
         self.run(Cfg("hd", epochs=e))
         self.final()
-        if self.videos and self.time_left():
-            extract(un, self.videos, per, 1)
+        if self.videos and self.time_left() and not (self.root / "auto").exists():   # con etiquetas ya sacadas, esa ronda está cerrada
+            extract(un, self.videos, per, 1, self.skip)
         if not (un / "clips.json").exists():
             log("no hay partidos sin etiquetar a mano (¿disco desconectado?): se sigue solo con las etiquetas")
         teacher, n, tries = "hd", 0, 0
-        while self.time_left():
+        while self.time_left() or self.half_done(n + 1):
             n += 1
             if (un / "clips.json").exists():
                 rounds = 1 if n == 1 else 2
                 if rounds == 2 and self.videos:
-                    extract(un, self.videos, per, 2)
+                    extract(un, self.videos, per, 2, self.skip)
                 wide = n % 3 == 0
                 cfg = Cfg(f"auto{n}" + ("_ancha" if wide else ""), channels=32 if wide else 24, epochs=e if n == 1 else e + 6 * (not self.quick),
                           pseudo=rounds, teacher=teacher, seed=n)
@@ -494,15 +503,29 @@ class Night:
         log("terminado; la mejor receta es", self.best())
 
 
+def install(root: Path) -> None:
+    cfg = json.loads((root / "candidato.json").read_text())["receta"]
+    if MODEL_PATH.exists():
+        shutil.copyfile(MODEL_PATH, MODEL_PATH.with_name("ball_anterior.pt"))
+    MODEL_PATH.parent.mkdir(exist_ok=True)
+    save_model(torch.load(root / "candidato.pt", map_location="cpu", weights_only=True), MODEL_PATH, cfg["width"], cfg["channels"])
+    log(f"instalado {cfg['name']} en {MODEL_PATH}")
+
+
 def main() -> None:
     a = argparse.ArgumentParser()
     a.add_argument("carpeta", type=Path)
     a.add_argument("--videos", type=Path, help="partidos sin etiquetar, una carpeta por partido")
+    a.add_argument("--por-partido", type=int, default=100, help="clips que se sacan de cada carpeta en cada ronda")
+    a.add_argument("--sin", nargs="*", default=[], help="carpetas que no se usan (basta el principio del nombre)")
     a.add_argument("--hasta", type=dt.datetime.fromisoformat, default=dt.datetime.now() + dt.timedelta(hours=8))
     a.add_argument("--prueba", action="store_true", help="un recorrido de un par de minutos con muy pocos datos")
+    a.add_argument("--instalar", action="store_true", help="no entrena: pone el candidato de CARPETA en el programa")
     a = a.parse_args()
+    if a.instalar:
+        return install(a.carpeta)
     a.carpeta.mkdir(parents=True, exist_ok=True)
-    Night(a.carpeta, a.videos, a.hasta, a.prueba).go()
+    Night(a.carpeta, a.videos, a.hasta, a.prueba, a.por_partido, tuple(a.sin)).go()
 
 
 if __name__ == "__main__":

@@ -1,14 +1,17 @@
 """Detector de bola tipo TrackNet: U-Net pequeña sobre 3 fotogramas seguidos → mapa de calor.
 
-Entrada: fotogramas t-1, t, t+1 reducidos al tamaño del proxy (1280 de ancho; 720 de alto en 16:9 y 960 en
-4:3), como las etiquetas, 9 canales. La red es convolucional, así que vale para cualquier alto; para entrenar
-mezclando proporciones se usa siempre una franja de TRAIN_H de alto.
+Entrada: fotogramas t-1, t, t+1, 9 canales, al ancho con el que se entrenó el modelo (va guardado en su archivo:
+1920 el de scripts/entrenar_bola.py, 1280 el de «padel ball-train»). Las posiciones se dan siempre en píxeles del
+proxy (1280 de ancho), como las etiquetas. La red es convolucional, así que vale para cualquier alto; para
+entrenar mezclando proporciones se usa siempre una franja de TRAIN_H de alto.
 Salida: mapa de calor de la bola en t (misma resolución). La bola se da por vista si el máximo
 supera un umbral; su posición es el centro de masa alrededor del máximo.
 """
 
+import hashlib
 import json
 import random
+import shutil
 from pathlib import Path
 
 import cv2
@@ -33,6 +36,8 @@ def _block(i, o):
 
 
 class BallNet(nn.Module):
+    width = W             # ancho al que mira los fotogramas
+
     def __init__(self, c: int = 24):
         super().__init__()
         ch = [c, 2 * c, 4 * c, 8 * c]
@@ -171,6 +176,8 @@ def train(video_ids: list[str], epochs: int = 40, val_frac: float = 0.2, seed: i
     random.seed(seed)
     torch.manual_seed(seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if out.exists():                     # el que había no se pierde: puede ser mejor que el que salga de aquí
+        shutil.copyfile(out, out.with_name(f"{out.stem}_anterior{out.suffix}"))
     tr_sets, va_sets = [], []
     for vid in video_ids:
         md = MatchDir(vid)
@@ -220,17 +227,39 @@ def train(video_ids: list[str], epochs: int = 40, val_frac: float = 0.2, seed: i
     return best[1]
 
 
+def save_model(state: dict, path: Path, width: int, channels: int) -> None:
+    """Guarda los pesos con lo que hace falta para usarlos."""
+    tmp = path.with_suffix(".tmp")
+    torch.save({"model": state, "width": width, "channels": channels}, tmp)
+    tmp.replace(path)
+
+
+def model_tag() -> str:
+    """Huella del detector instalado ("" si no hay): dice con cuál se siguió la bola en cada punto."""
+    return hashlib.blake2b(MODEL_PATH.read_bytes(), digest_size=6).hexdigest() if MODEL_PATH.exists() else ""
+
+
+def infer(model, x: torch.Tensor) -> torch.Tensor:
+    """Mapa de calor (probabilidades) de un lote (B, 9, alto, ancho); el alto se completa a múltiplo de 32."""
+    h = x.shape[-2]
+    return torch.sigmoid(model(F.pad(x, (0, 0, 0, -h % 32)))).float()[:, :h]
+
+
 def load_model(path: Path = MODEL_PATH, device=None) -> BallNet:
     if not Path(path).exists():
         raise FileNotFoundError(f"falta el detector de bola ({path}): etiqueta la bola en unos clips (Avanzado → Enseñar dónde está la bola) y "
                                 "entrénalo con «padel ball-train». Todo lo demás funciona sin él")
     device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    m = BallNet().to(device)
     try:
-        m.load_state_dict(torch.load(path, map_location=device, weights_only=True))
+        d = torch.load(path, map_location=device, weights_only=True)
+        if "model" not in d:             # solo los pesos: los de siempre, a 1280
+            d = {"model": d, "width": W, "channels": 24}
+        m = BallNet(d["channels"]).to(device)
+        m.load_state_dict(d["model"])
+        m.width = d["width"]
     except Exception as e:
         raise RuntimeError(f"el detector de bola {path} está dañado o es de otra versión: hay que volver a entrenarlo") from e
-    return m.eval()
+    return m.eval().to(memory_format=torch.channels_last)          # algo más rápido, mismo resultado
 
 
 def predict_clips(md: MatchDir, thr: float = 0.25) -> dict:
@@ -243,6 +272,8 @@ def predict_clips(md: MatchDir, thr: float = 0.25) -> dict:
     device = next(model.parameters()).device
     clips = json.loads((md / "ball" / "clips.json").read_text())
     ds = BallDataset(md, [], False)
+    z = model.width / ds.size[0]
+    ds.size = (model.width, round(ds.size[1] * z))
     out = {}
     with torch.no_grad(), torch.autocast(device.type, dtype=torch.float16):
         for c in clips:
@@ -250,8 +281,8 @@ def predict_clips(md: MatchDir, thr: float = 0.25) -> dict:
             P = {}
             for k in range(c["n"]):
                 x = to_tensor([fr[min(max(k + d, 0), c["n"] - 1)] for d in (-1, 0, 1)])[None].to(device)
-                prob = torch.sigmoid(model(x)).float()[0]
-                P[k] = [[round(cx, 1), round(cy, 1), round(sc, 2)] for cx, cy, sc in candidates(prob, thr, 4)]
+                prob = infer(model, x)[0]
+                P[k] = [[round(cx / z, 1), round(cy / z, 1), round(sc, 2)] for cx, cy, sc in candidates(prob, thr, 4)]
             out[c["id"]] = P
     write_atomic(md / "ball" / "pred.json", json.dumps(out))
     return out

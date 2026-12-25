@@ -22,12 +22,12 @@ import torch
 import torch.nn.functional as F
 
 from padel.config import MatchDir
-from padel.perception.ball import load_model
+from padel.perception.ball import infer, load_model
 from padel.video import proxy_size_of, seek_input
 
 THR = 0.3            # puntuación mínima de una candidata
 MAX_CAND = 6
-BATCH = 4            # fotogramas que se pasan juntos por el detector
+BATCH = 4            # fotogramas que se pasan juntos por el detector a 1280 (a 1920, de uno en uno: 4 no caben en 8 GB)
 STATIC_PX = 4.0      # se considera la misma posición
 STATIC_S = 0.5       # quieta más de esto → bola parada
 GATE_PX = 40.0       # ventana de búsqueda con la bola vista en el fotograma anterior (crece al perderla)
@@ -76,27 +76,31 @@ def _frames(video: str, t0: float, dur: float, size: tuple[int, int]):
 
 
 def detect_window(md: MatchDir, t0: float, t1: float, model=None) -> tuple[np.ndarray, list[list[tuple]]]:
-    """Candidatas de cada fotograma entre t0 y t1 (solo se guardan 3 fotogramas en memoria)."""
+    """Candidatas (en píxeles del proxy) de cada fotograma entre t0 y t1 (solo se guardan 3 fotogramas en memoria)."""
     fps = json.loads((md / "meta.json").read_text())["fps"]
     t0 = max(0.0, t0)
     model = model or load_model()
     device = next(model.parameters()).device
+    w, h = proxy_size_of(md)
+    z = getattr(model, "width", w) / w                    # el modelo puede mirar con más resolución que el proxy
+    size = (round(w * z), round(h * z / 2) * 2)
+    n = BATCH if z <= 1 else 1
     buf, batch, cands = [], [], []
 
     def run():
-        prob = torch.sigmoid(model(torch.stack(batch))).float()
-        cands.extend(candidates(p) for p in prob)
+        for p in infer(model, torch.stack(batch)):
+            cands.append([(x / z, y / z, s) for x, y, s in candidates(p)])
         batch.clear()
 
     with torch.no_grad(), torch.autocast(device.type, dtype=torch.float16):
-        for f in _frames(md.match.video, t0, t1 - t0, proxy_size_of(md)):
+        for f in _frames(md.match.video, t0, t1 - t0, size):
             # cada fotograma se pasa a la GPU una sola vez (BGR → RGB, [0,1]); lo mismo que to_tensor
             g = torch.from_numpy(f.copy()).to(device).flip(2).permute(2, 0, 1).float() / 255.0
             buf = (buf + [g])[-3:]
             if len(buf) < 3:
                 continue
             batch.append(torch.cat(buf))
-            if len(batch) == BATCH:
+            if len(batch) == n:
                 run()
         if batch:
             run()
