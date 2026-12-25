@@ -1,187 +1,248 @@
+<div align="center">
+
 # 🎾 Padel Recortes
 
-**Graba tu partido de pádel con una cámara fija y saca un vídeo con solo los puntos, el marcador puesto y las estadísticas de cada jugador.**
+**Film your padel match with one fixed camera. Get back just the points, with the score on screen and stats for every player.**
+It listens for the hits, watches the players, cuts out all the ball-fetching and water breaks,
+and keeps a score that corrects itself using the rules of padel.
 
-[![Probar en el navegador](https://img.shields.io/badge/Probar_en_el_navegador-1a5fb4?style=for-the-badge)](https://joeldin.github.io/padel-analisis/)
-[![Versión web](https://github.com/JoelDin/padel-analisis/actions/workflows/web.yml/badge.svg)](https://github.com/JoelDin/padel-analisis/actions/workflows/web.yml)
-![Python 3.13](https://img.shields.io/badge/Python-3.13-3776ab?style=for-the-badge&logo=python&logoColor=white)
-![Estado: en desarrollo](https://img.shields.io/badge/estado-en_desarrollo-e5a50a?style=for-the-badge)
+[![web version](https://github.com/JoelDin/padel-analisis/actions/workflows/web.yml/badge.svg)](https://github.com/JoelDin/padel-analisis/actions/workflows/web.yml)
+![Linux + NVIDIA](https://img.shields.io/badge/Linux%20%2B%20NVIDIA-dfe83a?labelColor=0d1b21)
+![Python 3.13](https://img.shields.io/badge/python-3.13-2676d9?labelColor=0d1b21)
+![Status: in development](https://img.shields.io/badge/status-in%20development-d95f1a?labelColor=0d1b21)
 
-![Pantalla «¿Quién ganó?»: el vídeo del punto, el marcador y los botones para responder](docs/quien-gano.png)
+**English** · [Español](README.es.md)
 
-- ✂️ **Solo los puntos.** Fuera los descansos, ir a por la bola y beber agua.
-- 🔢 **Marcador en el vídeo**, que se corrige solo cuando algo no cuadra con las reglas.
-- 📊 **Estadísticas** por jugador y pareja: winners, errores, smashes, dobles faltas, puntos al saque y al resto. En pantalla y en PDF.
-- 🖥️ **Sin comandos**: un programa con su ventana, y una versión web para revisar los partidos desde el móvil.
+<a href="https://joeldin.github.io/padel-analisis/"><img src="docs/demo.webp" alt="Demo with the sample match: saying who won a few points from the keyboard, the score updating, then the match chart and the stats for each pair and player" width="800"></a>
 
-Está pensado para partidos entre amigos. Lo que todavía se hace a mano es decir **quién gana cada punto** (una tecla por punto) y repasar los dudosos.
+<sub>The sample match, with made-up players. The app itself is in Spanish.</sub>
 
-## Pruébalo sin instalar nada
+</div>
 
-👉 **<https://joeldin.github.io/padel-analisis/>** → «Probar con un partido de ejemplo».
+**Try it right now in your browser** (nothing to install, nothing uploaded):
 
-La web sirve para **revisar** partidos ya analizados: decir quién ganó cada punto y ver las estadísticas. No sube nada a
-internet; todo se queda en tu navegador. **Analizar** un vídeo necesita una tarjeta gráfica y se hace con el programa.
+<p align="center">
+<a href="https://joeldin.github.io/padel-analisis/"><img src="https://img.shields.io/badge/▶%20Try%20it%20in%20your%20browser-dfe83a?style=for-the-badge&labelColor=0d1b21&logo=googlechrome&logoColor=dfe83a" alt="Try it in your browser" height="44"></a>
+</p>
 
-| Cómo fue el partido | Pareja contra pareja |
+<sub>Click <b>«Probar con un partido de ejemplo»</b> to open the sample match. The web version is for reviewing matches that are already analysed; analysing a video needs a graphics card, so that part runs in the <a href="#install">desktop app</a>.</sub>
+
+| ✂️ Just the points | 🔢 A score that fixes itself | 📊 Stats | 🖥️ No commands |
+|---|---|---|---|
+| Finds every point and cuts out the rest | Uses the serve and the rules to catch mistakes | Winners, errors, smashes, serve and return, on screen and in PDF | A desktop app, plus a web version for your phone |
+
+## What is this?
+
+An hour and a half of padel is mostly not padel: walking, chatting, picking up balls. This turns the
+full recording into a video you would actually watch again, and tells you how you played.
+
+It is made for matches between friends, filmed with whatever camera you have behind the glass. The computer
+does the long part. You do two short ones: check the few points it is unsure about, and say **who won each
+point**, one key per point.
+
+<table>
+<tr>
+<td><img src="docs/quien-gano.png" alt="The who won screen: the point's video, the score and the answer buttons"></td>
+<td><img src="docs/resultados.png" alt="Chart with each pair's lead, point by point"></td>
+</tr>
+<tr>
+<td align="center"><b>Who won?</b> Watch the end of the point, press a key, next</td>
+<td align="center"><b>How the match went</b>: each pair's lead, point by point</td>
+</tr>
+</table>
+
+## How well does it work?
+
+Measured on matches it had never seen, which is what happens when you add a new video:
+
+| | |
 |---|---|
-| ![Gráfico con la ventaja de cada pareja punto a punto](docs/resultados.png) | ![Juegos y comparación entre las dos parejas](docs/estadisticas.png) |
+| 🎯 **Finds the points** | **338 of 343** (98 %), plus 6 that were not points |
+| ✂️ **Cuts them in the right place** | **93 %** start within 1.5 s and end within 3 s of the real thing |
+| 🤔 **Knows when it is unsure** | It asks about 1 in 10 points in the clearest match and 1 in 3 in the hardest. Of the ones it does not ask about, 95 % are fully right |
+| 🔢 **Keeps the score** | Matches 99 of 100 points once you say who won each one |
+| 🟡 **Sees the ball** | In 88 % of the frames where it is visible, and it is right 92 % of the times it points at it |
+| 🏆 **Guesses who won a point by itself** | **57 %: not good enough yet**, so it asks you |
 
-<sub>Las capturas son del partido de ejemplo, con jugadores inventados.</sub>
+<details>
+<summary><b>How this was measured, and where it struggles</b></summary>
 
-## Instalar el programa
+- **Points:** eight matches on two courts, one labelled in full and parts of the other seven. Each was analysed
+  using only what was learned from the others. The fine tuning was chosen on these same matches, so a new one may do
+  slightly worse.
+- **Noisy courts are harder:** 88 % of points fully right where you can hear the next court, 96 % on the quiet one.
+- **Fisheye:** in a ninth match it learned nothing from, it found all 24 points, 22 fully right, with none made up.
+  The player detection was improved while looking at that video, though.
+- **Finding the court:** out of 27 cameras, it recognised 13 by itself, all correctly. For the rest it asks you to mark
+  the court instead of making it up; this mostly happens against the light. Wide-angle support came later: of two
+  such cameras, one fits perfectly and the other is up to 1 m off near the camera.
+- **Score:** with half of the points unanswered, it gets 67 % right.
+- **Ball:** measured on unseen clips from the only match with the ball labelled by hand. In ten other recordings it follows
+  more trajectories than the previous version in almost all of them. The trained ball model is not included in this
+  repository: you have to train your own.
 
-Hace falta Linux, [uv](https://docs.astral.sh/uv/), `ffmpeg`, Google Chrome (o Chromium) y una tarjeta NVIDIA. Está probado en Fedora con una RTX 4060 de 8 GB y 14 GB de RAM.
+What you correct while reviewing is used for learning, so the next matches come out better.
+
+</details>
+
+## Install
+
+You need **Linux**, an **NVIDIA** graphics card, [uv](https://docs.astral.sh/uv/), `ffmpeg` and Google Chrome or
+Chromium. Tested on Fedora with an RTX 4060 (8 GB) and 14 GB of RAM.
 
 ```bash
 git clone https://github.com/JoelDin/padel-analisis.git
 cd padel-analisis
-uv sync                   # descarga varios GB la primera vez (PyTorch)
-uv run padel instalar     # lo añade al menú de aplicaciones
+uv sync                   # downloads several GB the first time (PyTorch)
+uv run padel instalar     # adds it to your app menu
 ```
 
-Desde entonces se abre como cualquier programa: **Padel Recortes**, en el menú. También con `uv run padel app`.
+From then on it opens like any other program: **Padel Recortes**, in your app menu. Or run `uv run padel app`.
 
-Ocupa unos 6 GB, más unos 7 GB por cada partido de hora y media. El primer análisis descarga además dos modelos (160 MB).
-Si mueves la carpeta, repite `uv run padel instalar`. Para actualizar: `git pull && uv sync`.
+<sub>It takes about 6 GB, plus about 7 GB for each hour-and-a-half match. The first analysis also downloads two models (160 MB).
+If you move the folder, run <code>uv run padel instalar</code> again. To update: <code>git pull && uv sync</code>.</sub>
 
-## Cómo se usa
+## How to use it
 
-1. **Nuevo partido**: elige el vídeo. Si la cámara lo cortó en varios, márcalos todos.
-2. **Espera al análisis.** Se puede cerrar la ventana: sigue por detrás y avisa al acabar.
-3. **Pista**: comprueba que las líneas caen en su sitio. Si no la reconoce, te pide marcarla.
-4. **Partido**: nombres, reglas y quién es quién.
-5. **Puntos dudosos** y **¿Quién ganó?**: se responden con el teclado.
-6. **Resultados**: monta el vídeo con marcador y mira las estadísticas.
+1. **New match** (*Nuevo partido*): pick the video. If the camera split it into several files, select them all.
+2. **Let it work.** You can close the window: it carries on in the background and tells you when it is done.
+3. **Court** (*Pista*): check that the lines fall in place. If it does not recognise the court, it asks you to mark it.
+4. **Match** (*Partido*): names, rules and who is who.
+5. **Unsure points** (*Puntos dudosos*) and **Who won?** (*¿Quién ganó?*): answer from the keyboard.
+6. **Results** (*Resultados*): build the video with the score and look at the stats.
 
-El resumen de cada partido dice siempre qué toca ahora.
+> [!TIP]
+> **For the best results:** a fixed camera, up high behind the back wall, with the whole court in view and sound on.
+> 30 or 50 fps both work.
 
-> **Para que salga bien:** cámara fija y en alto, detrás del fondo de la pista, con toda la pista a la vista y con sonido. Funciona con vídeo de 30 o 50 fps.
+- **Your videos are never modified.** They are only read; results go in a separate folder next to the original.
+- **Moved your videos?** The match tells you, and finds them again with one button.
+- **Short on memory?** The analysis has a limit: if there is not enough free RAM it does not start, instead of freezing your computer.
 
-- **¿Has movido los vídeos?** El partido avisa y los encuentra con un botón.
-- **¿Poca memoria?** El análisis tiene un límite: si no hay RAM suficiente no empieza, en vez de colgar el ordenador.
-- **Tus vídeos no se tocan.** Solo se leen; los resultados van en una carpeta aparte, al lado del original.
+<div align="center">
+<img src="docs/estadisticas.png" alt="Game by game, and pair against pair" width="720">
+</div>
 
-### Revisarlo en la web o en el móvil
+<details>
+<summary><b>Keyboard shortcuts for «Who won?»</b></summary>
 
-1. En el programa, **Resultados → Exportar partido** (o **Preparar con vídeo**, que añade una copia ligera de unos 200 MB por hora).
-2. Abre el archivo `.padel` en la web y responde ahí.
-3. Expórtalo otra vez y, en el programa, usa **Importar respuestas**. Antes se hace una copia de seguridad.
-
-### Atajos de la pestaña «¿Quién ganó?»
-
-| Tecla | Acción |
+| Key | |
 |---|---|
-| `A` / `B` | gana la pareja A / B (y pasa al siguiente) |
-| `Intro` | aceptar la propuesta |
-| `1`–`4` | quién terminó el punto |
-| `W` / `E` / `S` / `D` | winner / error / smash / doble falta |
-| `R` / `T` | ver otra vez el final / el punto entero |
-| `Espacio`, `←` `→` | play / pausa, fotograma a fotograma |
-| `↑` `↓` | punto anterior / siguiente |
+| `A` / `B` | pair A / B won (and on to the next one) |
+| `Enter` | accept the suggestion |
+| `1`–`4` | who finished the point |
+| `W` / `E` / `S` / `D` | winner / error / smash / double fault |
+| `R` / `T` | replay the ending / the whole point |
+| `Space`, `←` `→` | play or pause, frame by frame |
+| `↑` `↓` | previous / next point |
 
-## Qué tal funciona
+</details>
 
-| Parte | Resultado medido |
-|---|---|
-| **Encontrar los puntos** | 338 de 343 (98 %) en partidos que no había visto, con 6 de más |
-| **Dónde empieza y acaba cada uno** | En el 93 % de los puntos está todo en su sitio: el inicio a menos de 1,5 s y el final a menos de 3 s |
-| **Saber de cuáles dudar** | Pregunta por 1 de cada 10 puntos en el partido más claro y por 1 de cada 3 en los más difíciles; de los que pregunta, 1 de cada 6 tiene algo que corregir; de los demás, el 95 % está bien del todo. También pregunta si ve jugar un rato, o un saque suelto, y no ha encontrado el punto |
-| **Reconocer la pista** | De 27 cámaras probadas, 13 solas y bien; en el resto no se lo inventa: pide marcarla (pasa sobre todo a contraluz, cuando la cinta de la red no se distingue del fondo). Después se añadió el gran angular: de dos cámaras así, una encaja clavada y en la otra hay hasta 1 m de error cerca de la cámara |
-| **Marcador** | Cuadra en 99 de 100 puntos con los ganadores dichos a mano. Con la mitad sin responder, acierta el 67 % |
-| **Ver la bola** | La encuentra en el 88 % de los fotogramas en que se ve (antes, 83 %) y acierta el 92 % de las veces que la señala, en trozos de un partido que no había visto. Solo hay un partido etiquetado para medirlo; en otras diez grabaciones sigue más trayectorias que antes en casi todas |
-| **Proponer quién ganó, por la bola** | 57 %: todavía no sirve para fiarse. El detector de bola no viene incluido: hay que entrenarlo |
+<details>
+<summary><b>Review a match on the web or on your phone</b></summary>
 
-Los puntos se han medido con ocho partidos en dos pistas (uno etiquetado entero y trozos de los otros siete),
-analizando cada uno con lo aprendido solo de los demás: es lo que pasa al meter un vídeo nuevo. En la pista más
-ruidosa, donde se oye la de al lado, acierta menos (88 % del todo bien) que en la tranquila (96 %). Los ajustes
-finos se eligieron con estos mismos partidos, así que en uno nuevo puede salir algo peor. En un noveno partido
-grabado con ojo de pez, del que no ha aprendido nada, encontró los 24 puntos, 22 del todo bien y ninguno de más,
-aunque la forma de ver a los jugadores se mejoró mirando ese vídeo.
-Lo que corriges al revisar se usa para aprender, así que los siguientes partidos salen mejor.
+1. In the app, **Resultados → Exportar partido** (or **Preparar con vídeo**, which adds a light copy of the video, about 200 MB per hour).
+2. Open the `.padel` file in the [web version](https://joeldin.github.io/padel-analisis/) and answer there. Everything stays in your browser.
+3. Export it again and, back in the app, use **Importar respuestas**. It makes a backup first.
 
-### Lo que falta
+</details>
 
-- Saber quién gana cada punto sin preguntarlo, siguiendo la bola: al fondo ocupa 2 o 3 píxeles y sale borrosa.
-- Más partidos etiquetados en pistas distintas, sobre todo donde se oye la de al lado.
-- Reconocer cada golpe (volea, bandeja, víbora, globo…) y los errores no forzados.
-- Historial de cada jugador entre partidos.
+## How it works
 
-## ¿Cómo funciona?
+You know a point is being played because you **hear the hits**, **see the ball** and **see the players in
+position**. This does the same:
 
-Un humano sabe que se está jugando un punto porque **oye los golpes**, **ve la bola** y **ve a los jugadores
-colocados**. La herramienta hace lo mismo:
-
-| Sentido | Qué detecta | Para qué sirve |
+| Sense | What it picks up | What for |
 |---|---|---|
-| 👂 **Audio** | El "pock" de la pala al golpear | Cuándo hay juego y cuándo hay cada golpe |
-| 🧍 **Jugadores** | Posición en metros y postura de cada uno | Formación de saque, quién saca, por qué lado |
-| 🟡 **Bola** | Dónde está la bola en cada fotograma | Quién golpea, cómo acaba el punto (en desarrollo) |
+| 👂 **Sound** | The "pock" of the racket | When there is play, and when each hit happens |
+| 🧍 **Players** | Where each one is, in metres, and their pose | Serve formation, who serves and from which side |
+| 🟡 **Ball** | Where it is in every frame | Who hits it and how the point ends (in progress) |
 
-### El proceso, paso a paso
+### The score that fixes itself
 
-El análisis hace solo los pasos 1 a 7 (`padel/pipeline.py`) y va guardando el progreso. Los demás se piden después
-desde la aplicación, y cada uno se puede repetir por separado.
+Friends lose count. The rules of padel give it away:
 
-| # | Paso | Cómo lo hace | Código |
+- **The serve changes pair every game.** If the other pair serves next, the game must have ended, and the earlier points
+  are adjusted to fit.
+- **The side they serve from**, right or left, says whether the points in the game add up to an even or odd number.
+- **Changes of ends** can only happen at certain moments.
+- **The final result**, if you know it, is used as a check.
+
+Golden point or advantage, tie-break, super tie-break and changes of ends can all be configured.
+
+<details>
+<summary><b>The whole pipeline, step by step</b></summary>
+
+Steps 1 to 7 run on their own (`padel/pipeline.py`) and save their progress. The rest are started from the app, and any
+step can be repeated.
+
+| # | Step | How | Code |
 |---|---|---|---|
-| 1 | **Preparar el vídeo** | Saca los metadatos, el audio en mono a 48 kHz y una copia reducida (1280 px de ancho) para analizar, decodificando y codificando en la GPU (NVDEC/NVENC). Varios archivos seguidos se tratan como un único partido. | `ingest.py`, `video.py` |
-| 2 | **Calibrar la pista** | Busca las líneas de la pista en la imagen y ajusta una cámara que encaje con ellas, para pasar de píxeles a metros (pista de 10 × 20 m). Si el vídeo es de gran angular y las líneas salen curvas, endereza antes la imagen. Si no encaja, no guarda nada y pide marcarla en la pestaña Pista. | `court.py` |
-| 3 | **Detectar jugadores** | YOLO11-pose en tres pasadas por fotograma: imagen completa para el lado cercano, la mitad lejana ampliada ×2 y la franja del fondo ampliada ×3, para no perder a los jugadores lejanos. Los pies se pasan a metros con la homografía. | `perception/players.py` |
-| 4 | **Oír los golpes** | El golpe de pala es un sonido seco entre ~0,8 y 6 kHz: se calcula el *spectral flux* en esa banda, se normaliza (mediana/MAD) y se buscan picos. | `perception/audio_hits.py` |
-| 5 | **Detectar los puntos** | Un clasificador decide cada 0,5 s si se está jugando y otro si cada golpe es un saque, mirando los golpes cercanos y cómo están colocados los jugadores (en proporción a cómo se mueven en ese vídeo, para que dé igual la cámara). Luego se busca el reparto de puntos más probable de todo el partido a la vez, se unen los primeros saques fallados y se calcula cuánto fiarse de cada punto. Aprende también de lo que corriges. | `events/features.py`, `events/points.py`, `events/model.py`, `events/labels.py` |
-| 6 | **Quién saca** | Justo antes del saque, el lado que saca es el que tiene un jugador en la red; la posición del sacador dice desde qué mitad saca. | `events/serve.py` |
-| 7 | **Quién es quién** | Reconoce a cada jugador por el color de la ropa (histogramas HSV de camiseta, mangas, pantalón y zapatillas) y por la rotación del saque. Basta con nombrar las miniaturas una vez por partido. | `perception/identity.py` |
-| 8 | **Seguir la bola** | Red tipo TrackNet (U-Net pequeña sobre 3 fotogramas seguidos, a 1920 de ancho → mapa de calor). Aprende de la bola marcada a mano y de las trayectorias claras que ella misma encuentra en partidos sin marcar (`scripts/entrenar_bola.py`). Un seguimiento elige la bola del punto y descarta las que están paradas en el suelo. | `perception/ball.py`, `perception/ball_track.py` |
-| 9 | **Marcador** | Busca la secuencia de ganadores más probable que respete las reglas del pádel (ver abajo). | `scoring/engine.py`, `scoring/auto.py` |
-| 10 | **Resultados** | Vídeo de solo los puntos con un marcador tipo retransmisión encima (cada clip se codifica en la GPU en paralelo y luego se unen sin recodificar), estadísticas en texto e informe PDF con gráficos. | `render/`, `stats.py`, `report_pdf.py` |
+| 1 | **Prepare the video** | Metadata, mono audio at 48 kHz and a 1280 px copy, decoded and encoded on the GPU (NVDEC/NVENC). Several files in a row are treated as one match. | `ingest.py`, `video.py` |
+| 2 | **Calibrate the court** | Finds the court lines and fits a camera to them, to turn pixels into metres (10 × 20 m court). Straightens wide-angle images first. If it does not fit, it saves nothing and asks you to mark the court. | `court.py` |
+| 3 | **Detect the players** | YOLO11-pose in three passes per frame: the full image, the far half at ×2 and the back strip at ×3, so distant players are not lost. A homography turns their feet into metres. | `perception/players.py` |
+| 4 | **Hear the hits** | Spectral flux between about 0.8 and 6 kHz, normalised (median/MAD), then peak picking. | `perception/audio_hits.py` |
+| 5 | **Find the points** | One classifier decides every 0.5 s whether play is on, another whether each hit is a serve. Then the most likely split of the whole match is found at once, missed first serves are joined, and each point gets a confidence. | `events/features.py`, `events/points.py`, `events/model.py`, `events/labels.py` |
+| 6 | **Who serves** | Just before the serve, the serving side is the one with a player at the net; the server's position gives the half. | `events/serve.py` |
+| 7 | **Who is who** | Recognises players by the colour of their clothes (HSV histograms) and the serving rotation. You name the thumbnails once per match. | `perception/identity.py` |
+| 8 | **Follow the ball** | A TrackNet-style network (small U-Net over 3 consecutive frames, 1920 px wide → heatmap). It learns from balls marked by hand and from the clear trajectories it finds itself in unlabelled matches. A tracker picks the ball in play and ignores the ones lying on the floor. | `perception/ball.py`, `perception/ball_track.py`, `scripts/entrenar_bola.py` |
+| 9 | **Score** | Finds the most likely sequence of winners that respects the rules. | `scoring/engine.py`, `scoring/auto.py` |
+| 10 | **Results** | A points-only video with a broadcast-style scoreboard, encoded in parallel on the GPU, plus text stats and a PDF report with charts. | `render/`, `stats.py`, `report_pdf.py` |
 
-### El marcador que se corrige solo
+</details>
 
-Usa las **reglas del pádel como pistas**:
+## What's next
 
-- **El saque cambia de pareja cada juego.** Si en el punto siguiente saca la otra pareja, el juego tuvo que
-  acabar, y se reajustan los puntos anteriores.
-- **La mitad desde la que se saca** (derecha o izquierda) dice si los puntos del juego van pares o impares.
-- **En partidos amateur se cuenta mal**, y lo que manda es lo que se jugó: el juego acaba cuando cambia el
-  sacador.
-- **El cambio de lado** solo puede pasar en momentos concretos: en juegos impares, al acabar cada set o
-  nunca (configurable).
-- **El resultado de los sets**, si se conoce, sirve para validar.
+- Knowing who won each point without asking. At the far end the ball is a 2 or 3 pixel blur, so this is the hard one.
+- More labelled matches on different courts, especially where you can hear the next one.
+- Recognising each shot (volley, *bandeja*, *víbora*, lob…) and unforced errors.
+- Player history across matches.
 
-Reglas configurables: punto de oro o ventaja, tie-break, súper tie-break en el último set y cambio de lado.
-
-## Para desarrollar
+## Development
 
 ```bash
 uv run pytest                                  # tests
-uv run padel analizar "ruta/al/partido.MP4"    # analizar sin pasar por el asistente
-uv run padel copia                             # copia de seguridad de lo hecho a mano
-uv run python web/build.py _site               # construir la versión web
+uv run padel analizar "path/to/match.MP4"      # analyse without the wizard
+uv run padel copia                             # back up everything done by hand
+uv run python web/build.py _site               # build the web version
 ```
 
-La web es la misma interfaz y el mismo código Python, que corre dentro del navegador con [Pyodide](https://pyodide.org). Se publica sola en GitHub Pages con cada cambio en `main`.
+The web version is the same interface and the same Python code, running inside the browser with
+[Pyodide](https://pyodide.org). It is published to GitHub Pages when the app changes on `main`.
 
-## Estructura
+<details>
+<summary><b>Project layout</b></summary>
 
 ```
 padel/
-  desktop.py             la ventana de escritorio
-  library.py, share.py   biblioteca de partidos; exportar e importar
-  pipeline.py            cola del análisis, paso a paso y con la memoria limitada
-  cli.py                 comandos
-  ingest.py, video.py    preparación del vídeo
-  court.py               calibración de la pista
-  perception/            audio, jugadores, bola, quién es quién
-  events/                puntos, saque, quién ganó
-  scoring/               reglas del pádel y marcador que se autocorrige
-  stats.py, report_pdf.py  estadísticas e informe PDF
-  render/                vídeo con el marcador
-  labeling/              la interfaz (servidor local y páginas)
-web/                     la versión web: la misma interfaz con Python dentro del navegador (Pyodide)
-tests/                   tests
-docs/                    imágenes de este README
-data/                    vídeos procesados (no se sube al repo)
+  desktop.py               the desktop window
+  library.py, share.py     match library; export and import
+  pipeline.py              analysis queue, step by step and with a memory limit
+  cli.py                   commands
+  ingest.py, video.py      video preparation
+  court.py                 court calibration
+  perception/              sound, players, ball, who is who
+  events/                  points, serve, who won
+  scoring/                 padel rules and the self-correcting score
+  stats.py, report_pdf.py  stats and PDF report
+  render/                  video with the scoreboard
+  labeling/                the interface (local server and pages)
+web/                       the web version (Pyodide)
+scripts/                   training and evaluation
+tests/                     tests
+docs/                      images for this README
+data/                      processed matches (never committed)
 ```
 
-Los vídeos y todo lo que se genera a partir de ellos se quedan en `data/` y no se suben al repositorio.
+</details>
+
+Videos and everything made from them stay in `data/` and are not committed.
+
+## Credits
+
+Made by [JoelDin](https://github.com/JoelDin). Built with [PyTorch](https://pytorch.org),
+[Ultralytics YOLO11](https://github.com/ultralytics/ultralytics), [OpenCV](https://opencv.org),
+[scikit-learn](https://scikit-learn.org), [FastAPI](https://fastapi.tiangolo.com), [FFmpeg](https://ffmpeg.org) and
+[Pyodide](https://pyodide.org). The ball detector follows the idea of TrackNet.
+
+Made for people who swear that ball was in.
